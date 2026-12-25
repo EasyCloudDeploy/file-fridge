@@ -109,7 +109,7 @@ def move_file(
     source: Path,
     destination: Path,
     operation_type: OperationType,
-    path_config: MonitoredPath | None = None,
+    _path_config: MonitoredPath | None = None,
     progress_callback: Callable[[int], None] | None = None,
 ) -> tuple[bool, str | None]:
     """
@@ -119,7 +119,7 @@ def move_file(
         source: Source file path
         destination: Destination file path
         operation_type: Type of operation (MOVE, COPY, SYMLINK)
-        path_config: Optional monitored path configuration
+        _path_config: Reserved for API compatibility (unused)
         progress_callback: Optional callback(bytes_transferred) for progress updates
 
     Returns:

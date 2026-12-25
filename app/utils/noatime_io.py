@@ -25,10 +25,7 @@ def open_readonly_noatime(path: PathLike, buffering: int = -1) -> IO[bytes]:
     if platform.system() == "Linux" and _O_NOATIME:
         try:
             flags = os.O_RDONLY | _O_NOATIME
-            try:
-                fd = os.open(file_path, flags, follow_symlinks=True)
-            except TypeError:
-                fd = os.open(file_path, flags)
+            fd = os.open(os.fspath(file_path), flags)
             try:
                 return os.fdopen(fd, "rb", buffering=buffering)
             except Exception:

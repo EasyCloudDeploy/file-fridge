@@ -101,6 +101,106 @@ class StorageRoutingService:
         return best.location
 
     @staticmethod
+    def _free_space_for_location(
+        backend, location: ColdStorageLocation
+    ) -> tuple[int | None, int | None]:
+        """Return (total_bytes, free_bytes) for local backends, or (None, sentinel) otherwise."""
+        if not backend.capabilities().supports_local_path_stats:
+            return None, 10**15
+        stat = shutil.disk_usage(Path(location.path))
+        return stat.total, stat.free
+
+    @staticmethod
+    def _location_meets_freeze_space_requirements(
+        location: ColdStorageLocation,
+        free_space: int,
+        file_size_bytes: int,
+    ) -> bool:
+        min_space = StorageRoutingService.MIN_FREE_SPACE_MB * 1024 * 1024
+        if free_space < min_space:
+            logger.debug(
+                "Location %s insufficient space: %s < %s",
+                location.name,
+                free_space,
+                min_space,
+            )
+            return False
+        required_space = file_size_bytes + (1024 * 1024)
+        if free_space < required_space:
+            logger.debug(
+                "Location %s not enough space for file: %s < %s",
+                location.name,
+                free_space,
+                required_space,
+            )
+            return False
+        return True
+
+    @staticmethod
+    def _evaluate_single_location(
+        db: Session,
+        monitored_path: MonitoredPath,
+        location: ColdStorageLocation,
+        file_size_bytes: int,
+        error_cutoff: datetime,
+    ) -> StorageCandidate | None:
+        if location.paused:
+            logger.debug("Skipping paused storage location: %s", location.name)
+            return None
+
+        backend = get_backend(location)
+        is_valid, _validation_error = backend.validate_location(location)
+        if not is_valid:
+            logger.warning("Storage location not accessible: %s", location.path)
+            return None
+
+        total_bytes, free_space = StorageRoutingService._free_space_for_location(backend, location)
+        if total_bytes is not None and StorageRoutingService.freezes_blocked_for_location(
+            location, total_bytes, free_space
+        ):
+            logger.warning(
+                "Skipping cold storage location %s for freeze: free space %.1f%% "
+                "is at or below critical threshold %s%% (thaws still allowed)",
+                location.name,
+                StorageRoutingService.free_space_percent(total_bytes, free_space),
+                location.critical_threshold_percent,
+            )
+            return None
+
+        if not StorageRoutingService._location_meets_freeze_space_requirements(
+            location, free_space, file_size_bytes
+        ):
+            return None
+
+        file_count = (
+            db.query(FileInventory)
+            .filter(
+                FileInventory.path_id == monitored_path.id,
+                FileInventory.cold_storage_location_id == location.id,
+                FileInventory.storage_type == "cold",
+            )
+            .count()
+        )
+        recent_errors = (
+            db.query(FileTransactionHistory)
+            .filter(
+                FileTransactionHistory.new_storage_location_id == location.id,
+                FileTransactionHistory.success == False,
+                FileTransactionHistory.created_at >= error_cutoff,
+            )
+            .count()
+        )
+        score = StorageRoutingService._calculate_score(free_space, file_count, recent_errors)
+        return StorageCandidate(
+            location=location,
+            free_space_bytes=free_space,
+            file_count=file_count,
+            last_error_time=None,
+            error_count=recent_errors,
+            score=score,
+        )
+
+    @staticmethod
     def _evaluate_candidates(
         db: Session, monitored_path: MonitoredPath, file_size_bytes: int
     ) -> list[StorageCandidate]:
@@ -121,91 +221,14 @@ class StorageRoutingService:
 
         for location in monitored_path.storage_locations:
             try:
-                if location.paused:
-                    logger.debug(f"Skipping paused storage location: {location.name}")
-                    continue
-
-                backend = get_backend(location)
-                is_valid, _validation_error = backend.validate_location(location)
-                if not is_valid:
-                    logger.warning(f"Storage location not accessible: {location.path}")
-                    continue
-
-                if backend.capabilities().supports_local_path_stats:
-                    stat = shutil.disk_usage(Path(location.path))
-                    free_space = stat.free
-                    if StorageRoutingService.freezes_blocked_for_location(
-                        location, stat.total, stat.free
-                    ):
-                        logger.warning(
-                            "Skipping cold storage location %s for freeze: free space %.1f%% "
-                            "is at or below critical threshold %s%% (thaws still allowed)",
-                            location.name,
-                            StorageRoutingService.free_space_percent(stat.total, stat.free),
-                            location.critical_threshold_percent,
-                        )
-                        continue
-                else:
-                    # Allow non-local backends without reliable disk stats.
-                    free_space = 10**15
-
-                # Minimum space check
-                min_space = StorageRoutingService.MIN_FREE_SPACE_MB * 1024 * 1024
-                if free_space < min_space:
-                    logger.debug(
-                        f"Location {location.name} insufficient space: {free_space} < {min_space}"
-                    )
-                    continue
-
-                # Check if enough space for this file
-                required_space = file_size_bytes + (1024 * 1024)  # +1MB buffer
-                if free_space < required_space:
-                    logger.debug(
-                        f"Location {location.name} not enough space for file: {free_space} < {required_space}"
-                    )
-                    continue
-
-                # Count files in this location
-                file_count = (
-                    db.query(FileInventory)
-                    .filter(
-                        FileInventory.path_id == monitored_path.id,
-                        FileInventory.cold_storage_location_id == location.id,
-                        FileInventory.storage_type == "cold",
-                    )
-                    .count()
+                candidate = StorageRoutingService._evaluate_single_location(
+                    db, monitored_path, location, file_size_bytes, error_cutoff
                 )
-
-                # Get recent error count for this location
-                recent_errors = (
-                    db.query(FileTransactionHistory)
-                    .filter(
-                        FileTransactionHistory.new_storage_location_id == location.id,
-                        FileTransactionHistory.success == False,
-                        FileTransactionHistory.created_at >= error_cutoff,
-                    )
-                    .count()
-                )
-
-                # Calculate score
-                score = StorageRoutingService._calculate_score(
-                    free_space, file_count, recent_errors
-                )
-
-                candidates.append(
-                    StorageCandidate(
-                        location=location,
-                        free_space_bytes=free_space,
-                        file_count=file_count,
-                        last_error_time=None,  # Could be tracked if needed
-                        error_count=recent_errors,
-                        score=score,
-                    )
-                )
-
+                if candidate is not None:
+                    candidates.append(candidate)
             except Exception as e:
                 logger.error(
-                    f"Error evaluating storage location {location.path}: {e}", exc_info=True
+                    "Error evaluating storage location %s: %s", location.path, e, exc_info=True
                 )
                 continue
 
