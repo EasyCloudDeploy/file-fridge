@@ -34,7 +34,7 @@ def _create_route_handler(template: str, active_page: str):
 
     async def handler(request: Request):
         return templates.TemplateResponse(
-            template, {"request": request, "active_page": active_page}
+            request, template, {"request": request, "active_page": active_page}
         )
 
     return handler
@@ -50,7 +50,7 @@ for path, template, active_page in TEMPLATE_ROUTES:
 async def get_path(request: Request, path_id: int):
     """Path details page."""
     return templates.TemplateResponse(
-        "paths/detail.html", {"request": request, "active_page": "paths"}
+        request, "paths/detail.html", {"request": request, "active_page": "paths"}
     )
 
 
@@ -58,7 +58,7 @@ async def get_path(request: Request, path_id: int):
 async def edit_path_form(request: Request, path_id: int):
     """Edit path form."""
     return templates.TemplateResponse(
-        "paths/form.html", {"request": request, "active_page": "paths"}
+        request, "paths/form.html", {"request": request, "active_page": "paths"}
     )
 
 
@@ -66,7 +66,7 @@ async def edit_path_form(request: Request, path_id: int):
 async def create_criteria_form(request: Request, path_id: int):
     """Create criteria form."""
     return templates.TemplateResponse(
-        "criteria/form.html", {"request": request, "active_page": "paths"}
+        request, "criteria/form.html", {"request": request, "active_page": "paths"}
     )
 
 
@@ -74,7 +74,7 @@ async def create_criteria_form(request: Request, path_id: int):
 async def edit_criteria_form(request: Request, criteria_id: int):
     """Edit criteria form."""
     return templates.TemplateResponse(
-        "criteria/form.html", {"request": request, "active_page": "paths"}
+        request, "criteria/form.html", {"request": request, "active_page": "paths"}
     )
 
 
@@ -82,7 +82,7 @@ async def edit_criteria_form(request: Request, criteria_id: int):
 async def get_storage_location(request: Request, location_id: int):
     """Storage location details page."""
     return templates.TemplateResponse(
-        "storage/detail.html", {"request": request, "active_page": "storage"}
+        request, "storage/detail.html", {"request": request, "active_page": "storage"}
     )
 
 
@@ -90,7 +90,7 @@ async def get_storage_location(request: Request, location_id: int):
 async def edit_storage_location_form(request: Request, location_id: int):
     """Edit storage location form."""
     return templates.TemplateResponse(
-        "storage/form.html", {"request": request, "active_page": "storage"}
+        request, "storage/form.html", {"request": request, "active_page": "storage"}
     )
 
 
@@ -98,6 +98,7 @@ async def edit_storage_location_form(request: Request, location_id: int):
 async def get_file_details(request: Request, inventory_id: int):
     """File details page."""
     return templates.TemplateResponse(
+        request,
         "files/detail.html",
         {"request": request, "active_page": "files", "inventory_id": inventory_id},
     )
