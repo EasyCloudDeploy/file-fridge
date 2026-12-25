@@ -3,9 +3,8 @@
 import logging
 import shutil
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
 from sqlalchemy.orm import Session
 
@@ -27,7 +26,7 @@ class StorageCandidate:
     location: ColdStorageLocation
     free_space_bytes: int
     file_count: int
-    last_error_time: Optional[datetime]
+    last_error_time: datetime | None
     error_count: int
     score: float  # Higher is better
 
@@ -39,12 +38,26 @@ class StorageRoutingService:
     ERROR_GRACE_PERIOD_MINUTES = 15  # Don't use location with recent errors
 
     @staticmethod
+    def free_space_percent(total_bytes: int, free_bytes: int) -> float:
+        if total_bytes <= 0:
+            return 0.0
+        return (free_bytes / total_bytes) * 100
+
+    @staticmethod
+    def freezes_blocked_for_location(
+        location: ColdStorageLocation, total_bytes: int, free_bytes: int
+    ) -> bool:
+        """True when free space is at or below the location's critical threshold."""
+        free_percent = StorageRoutingService.free_space_percent(total_bytes, free_bytes)
+        return free_percent <= location.critical_threshold_percent
+
+    @staticmethod
     def select_storage_location(
         db: Session,
         monitored_path: MonitoredPath,
         file_size_bytes: int,
-        file_extension: Optional[str] = None,
-    ) -> Optional[ColdStorageLocation]:
+        file_extension: str | None = None,
+    ) -> ColdStorageLocation | None:
         """
         Select the best storage location for a file.
 
@@ -103,7 +116,7 @@ class StorageRoutingService:
             List of candidates that meet minimum requirements
         """
         candidates = []
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         error_cutoff = now - timedelta(minutes=StorageRoutingService.ERROR_GRACE_PERIOD_MINUTES)
 
         for location in monitored_path.storage_locations:
@@ -121,6 +134,17 @@ class StorageRoutingService:
                 if backend.capabilities().supports_local_path_stats:
                     stat = shutil.disk_usage(Path(location.path))
                     free_space = stat.free
+                    if StorageRoutingService.freezes_blocked_for_location(
+                        location, stat.total, stat.free
+                    ):
+                        logger.warning(
+                            "Skipping cold storage location %s for freeze: free space %.1f%% "
+                            "is at or below critical threshold %s%% (thaws still allowed)",
+                            location.name,
+                            StorageRoutingService.free_space_percent(stat.total, stat.free),
+                            location.critical_threshold_percent,
+                        )
+                        continue
                 else:
                     # Allow non-local backends without reliable disk stats.
                     free_space = 10**15
@@ -242,6 +266,8 @@ class StorageRoutingService:
                 return True
 
             stat = shutil.disk_usage(Path(location.path))
+            if StorageRoutingService.freezes_blocked_for_location(location, stat.total, stat.free):
+                return False
             min_space = StorageRoutingService.MIN_FREE_SPACE_MB * 1024 * 1024
             required_space = file_size_bytes + (1024 * 1024)  # +1MB buffer
 
@@ -290,7 +316,7 @@ class StorageRoutingService:
                 .count()
             )
 
-            error_cutoff = datetime.now(tz=timezone.utc) - timedelta(
+            error_cutoff = datetime.now(tz=UTC) - timedelta(
                 minutes=StorageRoutingService.ERROR_GRACE_PERIOD_MINUTES
             )
             recent_errors = (
@@ -303,25 +329,39 @@ class StorageRoutingService:
                 .count()
             )
 
+            freezes_blocked = False
+            free_percent = None
             enough_space = True
             if stat is not None:
+                free_percent = StorageRoutingService.free_space_percent(stat.total, stat.free)
+                freezes_blocked = StorageRoutingService.freezes_blocked_for_location(
+                    location, stat.total, stat.free
+                )
                 enough_space = stat.free > StorageRoutingService.MIN_FREE_SPACE_MB * 1024 * 1024
-            healthy = enough_space and recent_errors == 0
+            healthy = enough_space and recent_errors == 0 and not freezes_blocked
+
+            reason = None
+            if not healthy:
+                if freezes_blocked:
+                    reason = (
+                        f"Critical disk space: {free_percent:.1f}% free "
+                        f"(threshold {location.critical_threshold_percent}%) — freezes paused"
+                    )
+                elif (
+                    stat is not None
+                    and stat.free < StorageRoutingService.MIN_FREE_SPACE_MB * 1024 * 1024
+                ):
+                    reason = "Low space"
+                else:
+                    reason = "Recent errors"
 
             return {
                 "healthy": healthy,
-                "reason": (
-                    None
-                    if healthy
-                    else (
-                        "Low space"
-                        if stat is not None
-                        and stat.free < StorageRoutingService.MIN_FREE_SPACE_MB * 1024 * 1024
-                        else "Recent errors"
-                    )
-                ),
+                "reason": reason,
                 "free_space_bytes": stat.free if stat is not None else None,
                 "free_space_gb": (stat.free / (1024**3)) if stat is not None else None,
+                "free_space_percent": free_percent,
+                "freezes_blocked": freezes_blocked,
                 "file_count": file_count,
                 "recent_errors": recent_errors,
             }

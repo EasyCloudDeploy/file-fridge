@@ -5,11 +5,12 @@ import json
 import logging
 import os
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import ClassVar, Dict, Iterator, List, Optional, Set, Tuple
+from typing import ClassVar
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, sessionmaker
@@ -45,7 +46,12 @@ from app.services.file_thawer import FileThawer
 from app.services.scan_progress import scan_progress_manager
 from app.services.storage_routing_service import storage_routing_service
 from app.services.tag_rule_service import TagRuleService
+from app.utils.cold_path_mapping import (
+    hot_destination_is_safe,
+    resolve_hot_path_for_cold_file,
+)
 from app.utils.network_detection import check_atime_availability
+from app.utils.process_io import is_file_open_by_other_process
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +65,7 @@ class FileWorkflowService:
     """Unified service for file scanning, movement, and inventory management."""
 
     # Metadata files to ignore
-    IGNORED_PATTERNS: ClassVar[Set[str]] = {
+    IGNORED_PATTERNS: ClassVar[set[str]] = {
         ".DS_Store",
         "._*",
         ".Spotlight-V100",
@@ -107,7 +113,7 @@ class FileWorkflowService:
                 scan_progress_manager.finish_scan(path_id, status="failed")
                 # Update scan status in database
                 error_log = f"Path is in error state: {path.error_message}"
-                path.last_scan_at = datetime.now(tz=timezone.utc)
+                path.last_scan_at = datetime.now(tz=UTC)
                 path.last_scan_status = ScanStatus.FAILURE
                 path.last_scan_error_log = error_log
                 db.commit()
@@ -189,7 +195,7 @@ class FileWorkflowService:
                 # Bail out early if stop was requested during thaw phase
                 if scan_progress_manager.is_stop_requested(path_id):
                     scan_progress_manager.finish_scan(path_id, status="stopped")
-                    path.last_scan_at = datetime.now(tz=timezone.utc)
+                    path.last_scan_at = datetime.now(tz=UTC)
                     path.last_scan_status = ScanStatus.STOPPED
                     db.commit()
                     return results
@@ -217,7 +223,8 @@ class FileWorkflowService:
                             try:
                                 file_result = future.result()
                                 if file_result["success"]:
-                                    results["files_moved"] += 1
+                                    if not file_result.get("skipped"):
+                                        results["files_moved"] += 1
                                 else:
                                     results["errors"].append(file_result["error"])
                             except Exception as e:
@@ -237,7 +244,7 @@ class FileWorkflowService:
                 # Bail out early if stop was requested during freeze phase
                 if scan_progress_manager.is_stop_requested(path_id):
                     scan_progress_manager.finish_scan(path_id, status="stopped")
-                    path.last_scan_at = datetime.now(tz=timezone.utc)
+                    path.last_scan_at = datetime.now(tz=UTC)
                     path.last_scan_status = ScanStatus.STOPPED
                     db.commit()
                     return results
@@ -255,7 +262,9 @@ class FileWorkflowService:
                         results["errors"].extend(duplicate_results["errors"])
 
                     # Clean up symlink entries from inventory
-                    symlink_results = FileCleanup.cleanup_symlink_inventory_entries(db, path_id=path_id)
+                    symlink_results = FileCleanup.cleanup_symlink_inventory_entries(
+                        db, path_id=path_id
+                    )
                     results["files_cleaned"] += symlink_results["removed"]
                     if symlink_results["errors"]:
                         results["errors"].extend(symlink_results["errors"])
@@ -283,7 +292,7 @@ class FileWorkflowService:
                 results["errors"].append(f"Error processing path {path_id}: {e!s}")
                 scan_progress_manager.finish_scan(path_id, status="failed")
                 # Update scan status in database
-                path.last_scan_at = datetime.now(tz=timezone.utc)
+                path.last_scan_at = datetime.now(tz=UTC)
                 path.last_scan_status = ScanStatus.FAILURE
                 path.last_scan_error_log = "\n".join(results["errors"])
                 db.commit()
@@ -291,7 +300,7 @@ class FileWorkflowService:
 
             scan_progress_manager.finish_scan(path_id, status="completed")
             # Update scan status in database - success
-            path.last_scan_at = datetime.now(tz=timezone.utc)
+            path.last_scan_at = datetime.now(tz=UTC)
             if results["errors"]:
                 # Partial success - completed but with some errors
                 path.last_scan_status = ScanStatus.FAILURE
@@ -310,7 +319,7 @@ class FileWorkflowService:
             # Update scan status in database
             error_log = f"Unexpected error: {e!s}"
             try:
-                path.last_scan_at = datetime.now(tz=timezone.utc)
+                path.last_scan_at = datetime.now(tz=UTC)
                 path.last_scan_status = ScanStatus.FAILURE
                 path.last_scan_error_log = error_log
                 db.commit()
@@ -327,7 +336,7 @@ class FileWorkflowService:
 
     def _scan_path(self, path: MonitoredPath, db: Session) -> dict:
         """Scan a monitored path for files matching criteria."""
-        scan_start_time = datetime.now(tz=timezone.utc)
+        scan_start_time = datetime.now(tz=UTC)
         matching_files = []
         files_to_thaw = []
         files_skipped_hot = 0
@@ -351,20 +360,20 @@ class FileWorkflowService:
         enabled_criteria = [c for c in path.criteria if c.enabled]
         atime_used = any(c.criterion_type == CriterionType.ATIME for c in enabled_criteria)
         if atime_used:
+            atime_paths_to_check = {path.source_path}
             local_symlink_locations = []
             for location in path.storage_locations:
                 try:
                     backend = get_backend(location)
                 except Exception:
                     continue
-                if (
-                    backend.backend_name() == "local"
-                    and location.operation_mode == OperationType.SYMLINK
-                ):
-                    local_symlink_locations.append(location)
+                if backend.backend_name() == "local":
+                    atime_paths_to_check.add(location.path)
+                    if location.operation_mode == OperationType.SYMLINK:
+                        local_symlink_locations.append(location)
 
-            for location in local_symlink_locations:
-                atime_available, error_msg = check_atime_availability(location.path)
+            for check_path in atime_paths_to_check:
+                atime_available, error_msg = check_atime_availability(check_path)
                 if not atime_available:
                     path.error_message = error_msg
                     db.commit()
@@ -414,9 +423,9 @@ class FileWorkflowService:
                     {
                         "path": entry.path,
                         "size": stat_info.st_size,
-                        "mtime": datetime.fromtimestamp(stat_info.st_mtime, tz=timezone.utc),
-                        "atime": datetime.fromtimestamp(stat_info.st_atime, tz=timezone.utc),
-                        "ctime": datetime.fromtimestamp(stat_info.st_ctime, tz=timezone.utc),
+                        "mtime": datetime.fromtimestamp(stat_info.st_mtime, tz=UTC),
+                        "atime": datetime.fromtimestamp(stat_info.st_atime, tz=UTC),
+                        "ctime": datetime.fromtimestamp(stat_info.st_ctime, tz=UTC),
                     }
                 )
 
@@ -496,23 +505,12 @@ class FileWorkflowService:
                         {
                             "path": entry.path,
                             "size": stat_info.st_size,
-                            "mtime": datetime.fromtimestamp(stat_info.st_mtime, tz=timezone.utc),
-                            "atime": datetime.fromtimestamp(stat_info.st_atime, tz=timezone.utc),
-                            "ctime": datetime.fromtimestamp(stat_info.st_ctime, tz=timezone.utc),
+                            "mtime": datetime.fromtimestamp(stat_info.st_mtime, tz=UTC),
+                            "atime": datetime.fromtimestamp(stat_info.st_atime, tz=UTC),
+                            "ctime": datetime.fromtimestamp(stat_info.st_ctime, tz=UTC),
                             "location_id": location.id,
                         }
                     )
-
-        # Evaluate thaw candidates from tracked cold inventory/records. This supports mixed
-        # local + remote backends because the decision is based on backend-specific access.
-        thaw_candidates, thaw_skipped = self._collect_cold_thaw_candidates(
-            path=path,
-            db=db,
-            pinned_paths=pinned_paths,
-            pinned_path_strings=pinned_path_strings,
-        )
-        files_to_thaw.extend(thaw_candidates)
-        files_skipped_cold += thaw_skipped
 
         # Update inventory using collected metadata (Avoid redundant walks!)
         inventory_updated = self._update_file_inventory(
@@ -522,6 +520,16 @@ class FileWorkflowService:
             cold_files=cold_files_metadata,
             scan_start_time=scan_start_time,
         )
+
+        # Evaluate thaw candidates after inventory sync so pre-existing cold files are visible.
+        thaw_candidates, thaw_skipped = self._collect_cold_thaw_candidates(
+            path=path,
+            db=db,
+            pinned_paths=pinned_paths,
+            pinned_path_strings=pinned_path_strings,
+        )
+        files_to_thaw.extend(thaw_candidates)
+        files_skipped_cold += thaw_skipped
 
         return {
             "to_cold": matching_files,
@@ -553,6 +561,12 @@ class FileWorkflowService:
 
             if not file_path.exists():
                 logger.debug(f"File no longer exists, skipping: {file_path}")
+                result["success"] = True
+                result["skipped"] = True
+                return result
+
+            if is_file_open_by_other_process(file_path):
+                logger.info("Skipping freeze: file is open by another process: %s", file_path)
                 result["success"] = True
                 result["skipped"] = True
                 return result
@@ -805,6 +819,18 @@ class FileWorkflowService:
                     )
                     return result
 
+                if is_file_open_by_other_process(local_cold_path):
+                    logger.info(
+                        "Skipping thaw: cold file is open by another process: %s",
+                        local_cold_path,
+                    )
+                    result["success"] = True
+                    result["skipped"] = True
+                    scan_progress_manager.complete_file_operation(
+                        path_id, operation_id, "move_to_hot", success=True
+                    )
+                    return result
+
                 try:
                     if hot_path.exists() and hot_path.is_symlink():
                         hot_path.unlink()
@@ -823,6 +849,30 @@ class FileWorkflowService:
                     checksum_before = checksum
                     checksum_after = checksum
 
+                    storage_location_id = (
+                        inventory_entry.cold_storage_location_id if inventory_entry else None
+                    )
+                    if storage_location_id is None:
+                        for loc in path.storage_locations:
+                            try:
+                                cold_root = Path(loc.path).resolve()
+                                local_cold_path.resolve().relative_to(cold_root)
+                                storage_location_id = loc.id
+                                break
+                            except (OSError, ValueError):
+                                continue
+
+                    file_record = FileRecord(
+                        path_id=path_id,
+                        original_path=str(hot_path),
+                        cold_storage_path=cold_reference,
+                        file_size=file_size,
+                        operation_type=path.operation_type,
+                        criteria_matched="[]",
+                        cold_storage_location_id=storage_location_id,
+                    )
+                    db.add(file_record)
+
                     if inventory_entry:
                         inventory_entry.file_path = str(hot_path)
                         inventory_entry.storage_type = StorageType.HOT
@@ -839,6 +889,8 @@ class FileWorkflowService:
                             success=True,
                             initiated_by="automatic_scan",
                         )
+                    else:
+                        db.commit()
 
                     result["success"] = True
                     scan_progress_manager.update_file_progress(path_id, operation_id, file_size)
@@ -918,8 +970,6 @@ class FileWorkflowService:
         skipped = 0
 
         file_records = db.query(FileRecord).filter(FileRecord.path_id == path.id).all()
-        if not file_records:
-            return candidates, skipped
 
         records_by_cold = {}
         records_by_original = {}
@@ -935,17 +985,21 @@ class FileWorkflowService:
                     f"Duplicate FileRecord found for original_path: {record.original_path}"
                 )
             records_by_original[record.original_path] = record
-        location_ids = {
+        location_ids = {loc.id for loc in path.storage_locations} | {
             record.cold_storage_location_id
             for record in file_records
             if record.cold_storage_location_id is not None
         }
-        location_map = {
-            location.id: location
-            for location in db.query(ColdStorageLocation)
-            .filter(ColdStorageLocation.id.in_(location_ids))
-            .all()
-        }
+        location_map = (
+            {
+                location.id: location
+                for location in db.query(ColdStorageLocation)
+                .filter(ColdStorageLocation.id.in_(location_ids))
+                .all()
+            }
+            if location_ids
+            else {loc.id: loc for loc in path.storage_locations}
+        )
 
         cold_inventory_entries = (
             db.query(FileInventory)
@@ -961,12 +1015,43 @@ class FileWorkflowService:
             file_record = records_by_cold.get(entry.file_path) or records_by_original.get(
                 entry.file_path
             )
-            if not file_record:
-                skipped += 1
-                continue
+            cold_reference = entry.file_path
 
-            hot_path = Path(file_record.original_path)
-            cold_reference = file_record.cold_storage_path
+            if file_record:
+                hot_path = Path(file_record.original_path)
+                cold_reference = file_record.cold_storage_path
+                location = location_map.get(file_record.cold_storage_location_id)
+            else:
+                location = None
+                if entry.cold_storage_location_id is not None:
+                    location = location_map.get(entry.cold_storage_location_id)
+                if location is None:
+                    for loc in path.storage_locations:
+                        try:
+                            backend = get_backend(loc)
+                        except Exception:
+                            continue
+                        if backend.backend_name() != "local":
+                            continue
+                        cold_root = Path(loc.path)
+                        try:
+                            Path(cold_reference).resolve().relative_to(cold_root.resolve())
+                            location = loc
+                            break
+                        except (OSError, ValueError):
+                            continue
+                if location is None:
+                    skipped += 1
+                    continue
+
+                mapped_hot = resolve_hot_path_for_cold_file(db, path, location, cold_reference)
+                if mapped_hot is None:
+                    skipped += 1
+                    continue
+                if not hot_destination_is_safe(mapped_hot, Path(path.source_path)):
+                    skipped += 1
+                    continue
+                hot_path = mapped_hot
 
             if (
                 hot_path in pinned_paths
@@ -977,7 +1062,8 @@ class FileWorkflowService:
                 skipped += 1
                 continue
 
-            location = location_map.get(file_record.cold_storage_location_id)
+            if file_record and location is None:
+                location = location_map.get(file_record.cold_storage_location_id)
             if location is None:
                 skipped += 1
                 continue
@@ -1027,7 +1113,7 @@ class FileWorkflowService:
             if criterion_type == CriterionType.MTIME:
                 dt = inventory_entry.file_mtime
                 if dt and dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
+                    dt = dt.replace(tzinfo=UTC)
                 timestamp = dt.timestamp() if dt else None
                 matches = (
                     CriteriaMatcher._match_time(timestamp, operator, value, "mtime")
@@ -1037,7 +1123,7 @@ class FileWorkflowService:
             elif criterion_type == CriterionType.ATIME:
                 dt = inventory_entry.file_atime
                 if dt and dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
+                    dt = dt.replace(tzinfo=UTC)
                 timestamp = dt.timestamp() if dt else None
                 matches = (
                     CriteriaMatcher._match_time(timestamp, operator, value, "atime")
@@ -1047,7 +1133,7 @@ class FileWorkflowService:
             elif criterion_type == CriterionType.CTIME:
                 dt = inventory_entry.file_ctime
                 if dt and dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
+                    dt = dt.replace(tzinfo=UTC)
                 timestamp = dt.timestamp() if dt else None
                 matches = (
                     CriteriaMatcher._match_time(timestamp, operator, value, "ctime")
@@ -1169,7 +1255,7 @@ class FileWorkflowService:
             pass
 
     @staticmethod
-    def _parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
+    def _parse_iso_datetime(value: str | None) -> datetime | None:
         """Parse an ISO 8601 string (e.g. from GDrive API) to a timezone-aware datetime."""
         if not value:
             return None
@@ -1242,7 +1328,7 @@ class FileWorkflowService:
 
         # Index existing inventory entries for this remote location by storage reference.
         # Include entries where cold_storage_location_id is NULL (legacy entries).
-        existing_by_ref: Dict[str, FileInventory] = {
+        existing_by_ref: dict[str, FileInventory] = {
             entry.file_path: entry
             for entry in db.query(FileInventory)
             .filter(
@@ -1257,7 +1343,7 @@ class FileWorkflowService:
         }
 
         synced = 0
-        page_token: Optional[str] = None
+        page_token: str | None = None
 
         ctx = {
             "db": db,
@@ -1286,7 +1372,7 @@ class FileWorkflowService:
         remote_file: dict,
         storage_reference: str,
         ctx: dict,
-    ) -> Tuple[bool, bool, str]:
+    ) -> tuple[bool, bool, str]:
         """Check for ID-based filename encryption, run self-healing, and return properties."""
         db = ctx["db"]
         path = ctx["path"]
@@ -1471,14 +1557,14 @@ class FileWorkflowService:
         self,
         path: MonitoredPath,
         db: Session,
-        hot_files: Optional[List[Dict]] = None,
-        cold_files: Optional[List[Dict]] = None,
-        scan_start_time: Optional[datetime] = None,
+        hot_files: list[dict] | None = None,
+        cold_files: list[dict] | None = None,
+        scan_start_time: datetime | None = None,
     ) -> int:
         """Update database inventory for both storage tiers using provided metadata."""
         updated_count = 0
         if scan_start_time is None:
-            scan_start_time = datetime.now(tz=timezone.utc)
+            scan_start_time = datetime.now(tz=UTC)
 
         # Sync hot tier
         if hot_files is not None:
@@ -1533,7 +1619,7 @@ class FileWorkflowService:
 
         return updated_count + missing_count
 
-    def _scan_flat_list(self, directory_path: str) -> List[Dict]:
+    def _scan_flat_list(self, directory_path: str) -> list[dict]:
         """Get metadata for inventory updates.
 
         Note: Symlinks are excluded from results to prevent them from appearing
@@ -1557,9 +1643,9 @@ class FileWorkflowService:
                     {
                         "path": entry.path,
                         "size": stat.st_size,
-                        "mtime": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-                        "atime": datetime.fromtimestamp(stat.st_atime, tz=timezone.utc),
-                        "ctime": datetime.fromtimestamp(stat.st_ctime, tz=timezone.utc),
+                        "mtime": datetime.fromtimestamp(stat.st_mtime, tz=UTC),
+                        "atime": datetime.fromtimestamp(stat.st_atime, tz=UTC),
+                        "ctime": datetime.fromtimestamp(stat.st_ctime, tz=UTC),
                     }
                 )
             except OSError:
@@ -1567,12 +1653,12 @@ class FileWorkflowService:
         return results
 
     def _update_db_entries_batch(
-        self, path: MonitoredPath, files: List[Dict], tier: StorageType, db: Session
+        self, path: MonitoredPath, files: list[dict], tier: StorageType, db: Session
     ) -> int:
         """Synchronize file metadata with the database in batches for performance."""
         count = 0
         tag_rule_service = TagRuleService(db)
-        scan_time = datetime.now(tz=timezone.utc)
+        scan_time = datetime.now(tz=UTC)
 
         # Pre-fetch tag rules to avoid N+1 queries during rules application
         tag_rules = (
@@ -1612,7 +1698,11 @@ class FileWorkflowService:
                     if leaf_name.startswith("ffenc_") and leaf_name.endswith(".ffenc"):
                         try:
                             db_id = int(leaf_name.removeprefix("ffenc_").removesuffix(".ffenc"))
-                            entry = db.query(FileInventory).filter(FileInventory.id == db_id, FileInventory.path_id == path.id).first()
+                            entry = (
+                                db.query(FileInventory)
+                                .filter(FileInventory.id == db_id, FileInventory.path_id == path.id)
+                                .first()
+                            )
                             if entry:
                                 old_ref = entry.file_path
                                 logger.info(
@@ -1747,7 +1837,7 @@ class FileWorkflowService:
         return count
 
     def _update_db_entries(
-        self, path: MonitoredPath, files: List[Dict], tier: StorageType, db: Session
+        self, path: MonitoredPath, files: list[dict], tier: StorageType, db: Session
     ) -> int:
         """Deprecated: Use _update_db_entries_batch instead."""
         return self._update_db_entries_batch(path, files, tier, db)

@@ -5,12 +5,13 @@ import contextlib
 import logging
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
 
 from app.config import translate_path_for_symlink
 from app.models import MonitoredPath, OperationType
 from app.services.checksum_verifier import checksum_verifier  # Moved to module level
+from app.utils.noatime_io import open_readonly_noatime
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ def resilient_unlink(path: Path) -> None:
 
 
 def resilient_copy(
-    source: Path, destination: Path, progress_callback: Optional[Callable[[int], None]] = None
+    source: Path, destination: Path, progress_callback: Callable[[int], None] | None = None
 ) -> None:
     """Resiliently copy a file with retries, exponential backoff, and clean destination recreation."""
 
@@ -45,7 +46,7 @@ def resilient_copy(
 
 
 def _cleanup_partial_destination(
-    source: Path, destination: Path, error: Optional[str], context: str
+    source: Path, destination: Path, error: str | None, context: str
 ) -> None:
     """Best-effort cleanup for partially created destinations."""
     try:
@@ -108,9 +109,9 @@ def move_file(
     source: Path,
     destination: Path,
     operation_type: OperationType,
-    path_config: Optional[MonitoredPath] = None,
-    progress_callback: Optional[Callable[[int], None]] = None,
-) -> tuple[bool, Optional[str]]:
+    path_config: MonitoredPath | None = None,
+    progress_callback: Callable[[int], None] | None = None,
+) -> tuple[bool, str | None]:
     """
     Move/copy/symlink a file.
 
@@ -169,9 +170,9 @@ def move_file(
 def _move(
     source: Path,
     destination: Path,
-    progress_callback: Optional[Callable[[int], None]] = None,
-    deferred_unlinks: Optional[list[Path]] = None,
-) -> tuple[bool, Optional[str]]:
+    progress_callback: Callable[[int], None] | None = None,
+    deferred_unlinks: list[Path] | None = None,
+) -> tuple[bool, str | None]:
     """Move file (atomic if same filesystem, otherwise copy+delete)."""
     try:
         logger.debug("Attempting move operation: %s -> %s", source, destination)
@@ -205,9 +206,9 @@ def _move(
 def _move_symlink(
     source: Path,
     destination: Path,
-    progress_callback: Optional[Callable[[int], None]] = None,
-    deferred_unlinks: Optional[list[Path]] = None,
-) -> tuple[bool, Optional[str]]:
+    progress_callback: Callable[[int], None] | None = None,
+    deferred_unlinks: list[Path] | None = None,
+) -> tuple[bool, str | None]:
     """Handle moving a symlink."""
     try:
         symlink_target = source.readlink()
@@ -252,8 +253,8 @@ def _move_symlink(
 
 
 def _copy(
-    source: Path, destination: Path, progress_callback: Optional[Callable[[int], None]] = None
-) -> tuple[bool, Optional[str]]:
+    source: Path, destination: Path, progress_callback: Callable[[int], None] | None = None
+) -> tuple[bool, str | None]:
     """Copy file preserving metadata."""
     try:
         logger.debug("Attempting copy operation: %s -> %s", source, destination)
@@ -265,7 +266,7 @@ def _copy(
 
 
 def _copy_with_progress(
-    source: Path, destination: Path, progress_callback: Optional[Callable[[int], None]] = None
+    source: Path, destination: Path, progress_callback: Callable[[int], None] | None = None
 ) -> None:
     """Copy file with optional progress tracking and timestamp preservation."""
     stat_info = source.stat()
@@ -277,7 +278,7 @@ def _copy_with_progress(
         last_report = 0
         progress_callback(0)
 
-        with open(source, "rb") as fsrc, open(destination, "wb") as fdst:
+        with open_readonly_noatime(source) as fsrc, open(destination, "wb") as fdst:
             while True:
                 chunk = fsrc.read(64 * 1024)
                 if not chunk:
@@ -305,8 +306,8 @@ def move_with_rollback(
     destination: Path,
     operation_type,
     verify_checksum: bool = True,
-    progress_callback: Optional[Callable[[int], None]] = None,
-) -> tuple[bool, Optional[str], Optional[str]]:
+    progress_callback: Callable[[int], None] | None = None,
+) -> tuple[bool, str | None, str | None]:
     """
     Move/copy file with rollback on failure.
 
@@ -405,9 +406,7 @@ def move_with_rollback(
             symlink_target = translate_path_for_symlink(str(destination))
             source.symlink_to(symlink_target)
         except OSError as e:
-            logger.exception(
-                "Failed to create symlink at %s pointing to %s", source, destination
-            )
+            logger.exception("Failed to create symlink at %s pointing to %s", source, destination)
             try:
                 resilient_copy(destination, actual_source)
             except Exception as restore_err:
@@ -424,8 +423,8 @@ def move_with_rollback(
 
 
 def _move_and_symlink(
-    source: Path, destination: Path, progress_callback: Optional[Callable[[int], None]] = None
-) -> tuple[bool, Optional[str]]:
+    source: Path, destination: Path, progress_callback: Callable[[int], None] | None = None
+) -> tuple[bool, str | None]:
     """Move file and create symlink at original location."""
     try:
         logger.debug("Attempting move+symlink operation: %s -> %s", source, destination)

@@ -4,11 +4,31 @@ import logging
 import os
 import platform
 from pathlib import Path
-from typing import Optional
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _linux_mount_options_for_path(target_path: str) -> str | None:
+    """Return comma-separated mount options for the longest matching mount point."""
+    try:
+        resolved = os.path.realpath(target_path)
+        best_mount = ""
+        best_opts = None
+        with open("/proc/mounts", encoding="utf-8", errors="replace") as mounts_file:
+            for line in mounts_file:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                mount_point = parts[1].replace("\\040", " ")
+                if resolved == mount_point or resolved.startswith(mount_point.rstrip("/") + "/"):
+                    if len(mount_point) >= len(best_mount):
+                        best_mount = mount_point
+                        best_opts = parts[3]
+        return best_opts
+    except OSError:
+        return None
 
 
 # TODO: We should use the statfs API to check if a path is on a network mount
@@ -74,7 +94,7 @@ def is_network_mount(path: str) -> bool:
         return False
 
 
-def check_atime_availability(cold_storage_path: str) -> tuple[bool, Optional[str]]:
+def check_atime_availability(cold_storage_path: str) -> tuple[bool, str | None]:
     """
     Check if atime (access time) is reliable for the given cold storage path.
 
@@ -90,8 +110,19 @@ def check_atime_availability(cold_storage_path: str) -> tuple[bool, Optional[str
         (is_available: bool, error_message: Optional[str])
         If atime is unavailable, error_message explains why
     """
+    if platform.system() == "Linux":
+        mount_opts = _linux_mount_options_for_path(cold_storage_path)
+        if mount_opts:
+            opts = {part.strip() for part in mount_opts.split(",") if part.strip()}
+            if "noatime" in opts:
+                return False, (
+                    "Access time (atime) is disabled on this mount (noatime). "
+                    "atime-based criteria will not reflect real file access. "
+                    "Use mtime or ctime criteria, or remount without noatime."
+                )
+        return True, None
+
     if platform.system() != "Darwin":
-        # On non-macOS systems, assume atime is available
         return True, None
 
     if is_network_mount(cold_storage_path):

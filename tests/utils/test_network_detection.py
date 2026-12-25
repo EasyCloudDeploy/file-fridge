@@ -30,12 +30,27 @@ class TestNetworkDetection:
         monkeypatch.setattr(platform, "system", lambda: "Darwin")
         assert is_network_mount("/Users/test") is False
 
-    def test_check_atime_availability_linux(self, monkeypatch):
-        """Test atime availability on Linux (always True)."""
+    def test_check_atime_availability_linux_relatime_mount(self, monkeypatch):
+        """Linux paths on relatime mounts should allow atime criteria."""
         monkeypatch.setattr(platform, "system", lambda: "Linux")
-        available, msg = check_atime_availability("/any/path")
+        monkeypatch.setattr(
+            "app.utils.network_detection._linux_mount_options_for_path",
+            lambda _path: "rw,relatime",
+        )
+        available, msg = check_atime_availability("/mnt/movies")
         assert available is True
         assert msg is None
+
+    def test_check_atime_availability_linux_noatime_mount(self, monkeypatch):
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
+        monkeypatch.setattr(
+            "app.utils.network_detection._linux_mount_options_for_path",
+            lambda _path: "rw,noatime",
+        )
+        available, msg = check_atime_availability("/mnt/cold_storage")
+        assert available is False
+        assert msg is not None
+        assert "noatime" in msg.lower()
 
     def test_check_atime_availability_macos_local(self, monkeypatch):
         """Test atime availability on macOS local path."""
@@ -50,6 +65,7 @@ class TestNetworkDetection:
 
         # Default: not allowed
         from app.config import settings
+
         monkeypatch.setattr(settings, "allow_atime_over_network_mounts", False)
 
         available, msg = check_atime_availability("/Volumes/RemoteData")
@@ -61,6 +77,7 @@ class TestNetworkDetection:
         monkeypatch.setattr(platform, "system", lambda: "Darwin")
 
         from app.config import settings
+
         monkeypatch.setattr(settings, "allow_atime_over_network_mounts", True)
 
         available, msg = check_atime_availability("/Volumes/RemoteData")
@@ -70,8 +87,10 @@ class TestNetworkDetection:
     def test_is_network_mount_exception_handling(self, monkeypatch):
         """Test exception handling in is_network_mount."""
         from pathlib import Path
+
         def mock_resolve(self):
             raise RuntimeError("Filesystem error")
+
         monkeypatch.setattr(Path, "resolve", mock_resolve)
 
         assert is_network_mount("/some/path") is False
