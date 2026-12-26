@@ -401,11 +401,13 @@ def test_process_single_file_passes_callable_progress_callback_on_move(
 
 
 @patch("app.services.file_workflow_service.scan_progress_manager")
+@patch("app.services.file_thawer.checksum_verifier.calculate_checksum")
 @patch("app.services.file_workflow_service.checksum_verifier.calculate_checksum")
 @patch("app.services.file_thawer.audit_trail_service")
 def test_thaw_single_file(
     mock_audit_trail,
-    mock_checksum,
+    mock_checksum_workflow,
+    mock_checksum_thawer,
     mock_scan_progress,
     monitored_path,
     file_inventory,
@@ -420,6 +422,7 @@ def test_thaw_single_file(
 
     monitored_path.source_path = str(hot_path)
     monitored_path.storage_locations[0].path = str(cold_path)
+    db_session.commit()
 
     cold_file = cold_path / "file.txt"
     cold_file.write_text("content")
@@ -442,7 +445,8 @@ def test_thaw_single_file(
 
     mock_scan_progress.start_file_operation.return_value = "thaw-op-1"
 
-    mock_checksum.side_effect = ["checksum1", "checksum1"]
+    mock_checksum_workflow.return_value = "checksum1"
+    mock_checksum_thawer.return_value = "checksum1"
 
     service = FileWorkflowService()
 
@@ -462,7 +466,7 @@ def test_thaw_single_file(
     finally:
         db_session.close = original_close
 
-    assert result["success"] is True
+    assert result["success"] is True, result.get("error")
     assert not cold_file.exists()
     assert symlink_path.exists()
     assert not symlink_path.is_symlink()
@@ -492,9 +496,9 @@ def test_thaw_single_file(
 @patch("app.services.file_workflow_service.scan_progress_manager")
 @patch("app.services.file_workflow_service.checksum_verifier.calculate_checksum")
 @patch("app.services.file_thawer.audit_trail_service")
-@patch("app.services.file_workflow_service.FileThawer._move_preserving_timestamps")
+@patch("app.services.file_thawer.FileThawer._local_thaw_via_safe_move")
 def test_thaw_single_file_uses_callable_progress_callback_for_fallback_move(
-    mock_move_preserving_timestamps,
+    mock_local_safe_thaw,
     mock_audit_trail,
     mock_checksum,
     mock_scan_progress,
@@ -511,6 +515,7 @@ def test_thaw_single_file_uses_callable_progress_callback_for_fallback_move(
 
     monitored_path.source_path = str(hot_path)
     monitored_path.storage_locations[0].path = str(cold_path)
+    db_session.commit()
 
     cold_file = cold_path / "file.txt"
     cold_file.write_text("content")
@@ -533,36 +538,31 @@ def test_thaw_single_file_uses_callable_progress_callback_for_fallback_move(
     mock_scan_progress.start_file_operation.return_value = "thaw-op-1"
     mock_checksum.side_effect = ["checksum1", "checksum1"]
 
-    temp_destination = hot_path / "file.txt.tmp"
-
-    def fallback_side_effect(source, destination, progress_callback=None):
-        assert source == cold_file
-        assert destination == symlink_path
+    def safe_thaw_side_effect(
+        cold_path_arg,
+        original_path_arg,
+        hot_root,
+        cold_root,
+        progress_callback,
+        checksum_before,
+    ):
+        assert cold_path_arg == cold_file
+        assert original_path_arg == symlink_path
         assert callable(progress_callback)
-        temp_destination.write_text("content")
+        symlink_path.write_text("content")
         progress_callback(len("content"))
-        return temp_destination, cold_file.stat()
+        cold_path_arg.unlink()
 
-    mock_move_preserving_timestamps.side_effect = fallback_side_effect
+    mock_local_safe_thaw.side_effect = safe_thaw_side_effect
 
     service = FileWorkflowService()
 
     original_close = db_session.close
     db_session.close = lambda: None
-    original_rename = Path.rename
-
-    def rename_side_effect(self, target):
-        if self == cold_file and Path(target) == symlink_path:
-            raise OSError("Cross-device link")
-        return original_rename(self, target)
-
     try:
-        with (
-            patch(
-                "app.services.file_workflow_service.SessionFactory",
-                side_effect=lambda: db_session,
-            ),
-            patch("pathlib.Path.rename", autospec=True, side_effect=rename_side_effect),
+        with patch(
+            "app.services.file_workflow_service.SessionFactory",
+            side_effect=lambda: db_session,
         ):
             result = service._thaw_single_file(symlink_path, cold_file, monitored_path)
     finally:
@@ -571,13 +571,12 @@ def test_thaw_single_file_uses_callable_progress_callback_for_fallback_move(
     assert result["success"] is True
     assert not cold_file.exists()
     assert symlink_path.exists()
-    assert not temp_destination.exists()
 
     db_session.expire_all()
     reloaded_inventory = db_session.query(FileInventory).get(inventory.id)
     assert reloaded_inventory.storage_type == StorageType.HOT
     assert reloaded_inventory.file_path == str(symlink_path)
-    mock_move_preserving_timestamps.assert_called_once()
+    mock_local_safe_thaw.assert_called_once()
 
 
 def test_recursive_scandir(tmp_path):

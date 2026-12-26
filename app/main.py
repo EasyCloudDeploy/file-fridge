@@ -24,6 +24,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 logger.info("Logging configured: level=%s, file=%s", LOG_LEVEL, LOG_FILE_PATH or "stdout only")
 
+from app.utils.access_log_redaction import install_access_log_redaction
+
+install_access_log_redaction()
+
 # Now import everything else after logging is configured
 from contextlib import asynccontextmanager
 
@@ -34,6 +38,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
+from app.utils.sanitization import redact_sensitive_url
 from app.database import SessionLocal, has_schema_objects, init_db
 from app.database_migrations import run_startup_migrations
 from app.frontend_assets import configure_templates
@@ -56,6 +61,7 @@ from app.routers.api import storage as api_storage
 from app.routers.api import tag_rules as api_tag_rules
 from app.routers.api import tags as api_tags
 from app.routers.api import users as api_users
+from app.routers.api import webhooks as api_webhooks
 from app.routers.web.views import router as web_router
 from app.security import PermissionChecker
 from app.services.file_cleanup import FileCleanup
@@ -165,9 +171,10 @@ app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=li
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     """Catch and log all unhandled exceptions."""
+    safe_url = redact_sensitive_url(str(request.url))
     logger.exception(
         f"Unhandled exception occurred: {exc!r}\n"
-        f"Request: {request.method} {request.url}\n"
+        f"Request: {request.method} {safe_url}\n"
         f"Client: {request.client.host if request.client else 'unknown'}"
     )
     return JSONResponse(
@@ -184,6 +191,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 # Include authentication router (public - no authentication required)
 app.include_router(api_auth.router)
+app.include_router(api_webhooks.router)
 
 # Protected API routers - require authentication and RBAC
 app.include_router(api_browser.router, dependencies=[Depends(PermissionChecker("browser"))])

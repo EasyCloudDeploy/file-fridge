@@ -1,10 +1,13 @@
 
 import pytest
 
+from pathlib import Path
+
 from app.models import (
     ColdStorageBackendType,
     FileRecord,
     FileStatus,
+    MonitoredPath,
     OperationType,
     PinnedFile,
     StorageType,
@@ -12,9 +15,20 @@ from app.models import (
 from app.services.file_thawer import FileThawer
 
 
+def _wire_local_thaw_roots(
+    db_session, inv, storage_location, *, hot_root: Path, cold_root: Path
+) -> None:
+    monitored = db_session.query(MonitoredPath).filter(MonitoredPath.id == inv.path_id).one()
+    monitored.source_path = str(hot_root)
+    storage_location.path = str(cold_root)
+    db_session.commit()
+
+
 @pytest.mark.unit
 class TestFileThawer:
-    def test_thaw_file_move_success(self, db_session, tmp_path, file_inventory_factory):
+    def test_thaw_file_move_success(
+        self, db_session, tmp_path, file_inventory_factory, storage_location
+    ):
         """Test thawing a MOVE operation."""
         hot_dir = tmp_path / "hot"
         hot_dir.mkdir(parents=True, exist_ok=True)
@@ -26,13 +40,17 @@ class TestFileThawer:
         cold_file.write_text("content")
 
         inv = file_inventory_factory(path=str(cold_file), storage_type=StorageType.COLD)
+        _wire_local_thaw_roots(
+            db_session, inv, storage_location, hot_root=hot_dir, cold_root=cold_dir
+        )
 
         record = FileRecord(
             path_id=inv.path_id,
             original_path=str(hot_file),
             cold_storage_path=str(cold_file),
             file_size=7,
-            operation_type=OperationType.MOVE
+            operation_type=OperationType.MOVE,
+            cold_storage_location_id=storage_location.id,
         )
         db_session.add(record)
         db_session.commit()
@@ -50,7 +68,9 @@ class TestFileThawer:
         assert inv.status == FileStatus.ACTIVE
         assert db_session.query(FileRecord).count() == 0
 
-    def test_thaw_file_encrypted_success(self, db_session, tmp_path, file_inventory_factory):
+    def test_thaw_file_encrypted_success(
+        self, db_session, tmp_path, file_inventory_factory, storage_location
+    ):
         """Test thawing an encrypted file."""
         hot_dir = tmp_path / "hot"
         hot_dir.mkdir(parents=True, exist_ok=True)
@@ -67,13 +87,17 @@ class TestFileThawer:
         file_encryption_service.encrypt_file(db_session, temp_src, cold_file)
 
         inv = file_inventory_factory(path=str(cold_file), storage_type=StorageType.COLD, is_encrypted=True)
+        _wire_local_thaw_roots(
+            db_session, inv, storage_location, hot_root=hot_dir, cold_root=cold_dir
+        )
 
         record = FileRecord(
             path_id=inv.path_id,
             original_path=str(hot_file),
             cold_storage_path=str(cold_file),
             file_size=17,
-            operation_type=OperationType.MOVE
+            operation_type=OperationType.MOVE,
+            cold_storage_location_id=storage_location.id,
         )
         db_session.add(record)
         db_session.commit()
@@ -89,7 +113,9 @@ class TestFileThawer:
         assert inv.is_encrypted is False
         assert inv.storage_type == StorageType.HOT
 
-    def test_thaw_file_copy_success(self, db_session, tmp_path, file_inventory_factory):
+    def test_thaw_file_copy_success(
+        self, db_session, tmp_path, file_inventory_factory, storage_location
+    ):
         """Test thawing a COPY operation."""
         hot_dir = tmp_path / "hot"
         hot_dir.mkdir(parents=True, exist_ok=True)
@@ -102,12 +128,16 @@ class TestFileThawer:
         cold_file.write_text("content")
 
         inv = file_inventory_factory(path=str(cold_file), storage_type=StorageType.COLD)
+        _wire_local_thaw_roots(
+            db_session, inv, storage_location, hot_root=hot_dir, cold_root=cold_dir
+        )
         record = FileRecord(
             path_id=inv.path_id,
             original_path=str(hot_file),
             cold_storage_path=str(cold_file),
             file_size=7,
-            operation_type=OperationType.COPY
+            operation_type=OperationType.COPY,
+            cold_storage_location_id=storage_location.id,
         )
         db_session.add(record)
         db_session.commit()
@@ -118,7 +148,9 @@ class TestFileThawer:
         assert not cold_file.exists()
         assert hot_file.exists()
 
-    def test_thaw_file_symlink_success(self, db_session, tmp_path, file_inventory_factory):
+    def test_thaw_file_symlink_success(
+        self, db_session, tmp_path, file_inventory_factory, storage_location
+    ):
         """Test thawing a SYMLINK operation."""
         cold_dir = tmp_path / "cold"
         cold_dir.mkdir(parents=True, exist_ok=True)
@@ -131,12 +163,16 @@ class TestFileThawer:
         hot_file.symlink_to(cold_file)
 
         inv = file_inventory_factory(path=str(hot_file), storage_type=StorageType.COLD)
+        _wire_local_thaw_roots(
+            db_session, inv, storage_location, hot_root=hot_dir, cold_root=cold_dir
+        )
         record = FileRecord(
             path_id=inv.path_id,
             original_path=str(hot_file),
             cold_storage_path=str(cold_file),
             file_size=7,
-            operation_type=OperationType.SYMLINK
+            operation_type=OperationType.SYMLINK,
+            cold_storage_location_id=storage_location.id,
         )
         db_session.add(record)
         db_session.commit()
@@ -148,19 +184,29 @@ class TestFileThawer:
         assert hot_file.exists()
         assert not hot_file.is_symlink()
 
-    def test_thaw_file_pin_success(self, db_session, tmp_path, file_inventory_factory):
+    def test_thaw_file_pin_success(
+        self, db_session, tmp_path, file_inventory_factory, storage_location
+    ):
         """Test thawing and pinning a file."""
-        cold_file = tmp_path / "cold.txt"
+        hot_dir = tmp_path / "hot"
+        cold_dir = tmp_path / "cold"
+        hot_dir.mkdir(parents=True, exist_ok=True)
+        cold_dir.mkdir(parents=True, exist_ok=True)
+        cold_file = cold_dir / "cold.txt"
         cold_file.write_text("content")
-        hot_file = tmp_path / "hot.txt"
+        hot_file = hot_dir / "hot.txt"
 
         inv = file_inventory_factory(path=str(cold_file), storage_type=StorageType.COLD)
+        _wire_local_thaw_roots(
+            db_session, inv, storage_location, hot_root=hot_dir, cold_root=cold_dir
+        )
         record = FileRecord(
             path_id=inv.path_id,
             original_path=str(hot_file),
             cold_storage_path=str(cold_file),
             file_size=7,
-            operation_type=OperationType.MOVE
+            operation_type=OperationType.MOVE,
+            cold_storage_location_id=storage_location.id,
         )
         db_session.add(record)
         db_session.commit()

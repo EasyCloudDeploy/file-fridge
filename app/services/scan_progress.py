@@ -114,7 +114,7 @@ class ScanProgressManager:
 
     def __init__(self):
         """Initialize the progress manager."""
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._scans: Dict[int, ScanProgress] = {}
         self._scans_by_id: Dict[str, ScanProgress] = {}
         self._cleanup_thread = None
