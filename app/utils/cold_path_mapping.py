@@ -50,8 +50,12 @@ def map_cold_file_to_hot_path(
     relative = relative_path_under_root(cold_file, cold_root)
     if relative is None:
         return None
+    if ".." in relative.parts:
+        return None
     hot_candidate = hot_root / relative
-    if not _is_contained(hot_candidate, hot_root):
+    try:
+        hot_candidate.relative_to(hot_root)
+    except ValueError:
         return None
     return hot_candidate
 
@@ -145,15 +149,12 @@ def resolve_hot_path_for_cold_file(
 
 def hot_destination_is_safe(hot_path: Path, monitored_source: Path) -> bool:
     """Reject moves that would clobber an existing regular file at the hot path."""
-    if not _is_contained(hot_path, monitored_source):
-        return False
+    from app.utils.safe_thaw_move import hot_destination_available_for_thaw
+
     try:
-        if hot_path.exists():
-            if hot_path.is_symlink():
-                return True
-            if hot_path.is_file():
-                return False
-            return False
-        return True
-    except OSError:
+        rel = hot_path.relative_to(Path(monitored_source))
+    except ValueError:
         return False
+    if ".." in rel.parts:
+        return False
+    return hot_destination_available_for_thaw(hot_path)

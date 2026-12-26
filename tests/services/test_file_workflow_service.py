@@ -991,7 +991,7 @@ def test_process_path_integration_real_files(db_session, tmp_path):
 def test_thaw_single_file_no_file_record_success(
     monitored_path, file_inventory, db_session, tmp_path
 ):
-    """Test thawing a file when no FileRecord exists, verifying the H3 fix with FileMover.move_with_rollback."""
+    """Test thawing a file when no FileRecord exists (safe no-clobber move)."""
     from unittest.mock import patch
 
     from app.models import FileStatus, StorageType

@@ -10,6 +10,15 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+def _unescape_proc_mounts_field(mount_field: str) -> str:
+    return (
+        mount_field.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+    )
+
+
 def _linux_mount_options_for_path(target_path: str) -> str | None:
     """Return comma-separated mount options for the longest matching mount point."""
     try:
@@ -21,7 +30,7 @@ def _linux_mount_options_for_path(target_path: str) -> str | None:
                 parts = line.split()
                 if len(parts) < 4:
                     continue
-                mount_point = parts[1].replace("\\040", " ")
+                mount_point = _unescape_proc_mounts_field(parts[1])
                 if resolved == mount_point or resolved.startswith(mount_point.rstrip("/") + "/"):
                     if len(mount_point) >= len(best_mount):
                         best_mount = mount_point

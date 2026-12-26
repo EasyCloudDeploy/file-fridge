@@ -52,6 +52,7 @@ from app.utils.cold_path_mapping import (
 )
 from app.utils.network_detection import check_atime_availability
 from app.utils.process_io import is_file_open_by_other_process
+from app.utils.safe_thaw_move import SafeThawMoveError, move_regular_file_to_hot_noclobber
 
 logger = logging.getLogger(__name__)
 
@@ -751,6 +752,41 @@ class FileWorkflowService:
         finally:
             db.close()
 
+    def _storage_location_for_cold_reference(
+        self, monitored_path: MonitoredPath, cold_reference: str
+    ) -> ColdStorageLocation | None:
+        cold_path = Path(cold_reference)
+        for location in monitored_path.storage_locations:
+            try:
+                backend = get_backend(location)
+            except Exception:
+                continue
+            if backend.backend_name() != "local":
+                continue
+            try:
+                cold_path.resolve().relative_to(Path(location.path).resolve())
+            except (OSError, ValueError):
+                continue
+            return location
+        return None
+
+    def _validate_legacy_thaw_at_execution(
+        self,
+        db: Session,
+        monitored_path: MonitoredPath,
+        cold_reference: str,
+        hot_path: Path,
+    ) -> ColdStorageLocation | None:
+        location = self._storage_location_for_cold_reference(monitored_path, cold_reference)
+        if location is None:
+            return None
+        mapped_hot = resolve_hot_path_for_cold_file(db, monitored_path, location, cold_reference)
+        if mapped_hot is None or mapped_hot != hot_path:
+            return None
+        if not hot_destination_is_safe(hot_path, Path(monitored_path.source_path)):
+            return None
+        return location
+
     def _thaw_single_file(self, symlink_path, cold_storage_path, path: MonitoredPath) -> dict:
         """Thaw a single file (move back from cold to hot storage)."""
         result = {
@@ -811,7 +847,7 @@ class FileWorkflowService:
             )
             if not file_record:
                 local_cold_path = Path(cold_reference)
-                if not local_cold_path.exists():
+                if not local_cold_path.exists() and not local_cold_path.is_symlink():
                     result["success"] = True
                     result["skipped"] = True
                     scan_progress_manager.complete_file_operation(
@@ -832,35 +868,40 @@ class FileWorkflowService:
                     return result
 
                 try:
-                    if hot_path.exists() and hot_path.is_symlink():
-                        hot_path.unlink()
-                    hot_path.parent.mkdir(parents=True, exist_ok=True)
+                    thaw_location = self._validate_legacy_thaw_at_execution(
+                        db, path, cold_reference, hot_path
+                    )
+                    if thaw_location is None:
+                        logger.warning(
+                            "Skipping legacy thaw: path validation failed for %s -> %s",
+                            cold_reference,
+                            hot_path,
+                        )
+                        result["success"] = True
+                        result["skipped"] = True
+                        scan_progress_manager.complete_file_operation(
+                            path_id, operation_id, "move_to_hot", success=True
+                        )
+                        return result
 
-                    success, error, checksum = FileMover.move_with_rollback(
+                    checksum_before = checksum_verifier.calculate_checksum(local_cold_path)
+                    move_regular_file_to_hot_noclobber(
                         source=local_cold_path,
                         destination=hot_path,
-                        operation_type=OperationType.MOVE,
-                        verify_checksum=True,
+                        hot_root=Path(path.source_path),
                         progress_callback=progress_callback,
                     )
-                    if not success:
-                        raise RuntimeError(error or "Thaw failed during file transfer")
-
-                    checksum_before = checksum
-                    checksum_after = checksum
+                    checksum_after = (
+                        checksum_verifier.calculate_checksum(hot_path)
+                        if checksum_before
+                        else checksum_before
+                    )
 
                     storage_location_id = (
                         inventory_entry.cold_storage_location_id if inventory_entry else None
                     )
                     if storage_location_id is None:
-                        for loc in path.storage_locations:
-                            try:
-                                cold_root = Path(loc.path).resolve()
-                                local_cold_path.resolve().relative_to(cold_root)
-                                storage_location_id = loc.id
-                                break
-                            except (OSError, ValueError):
-                                continue
+                        storage_location_id = thaw_location.id
 
                     file_record = FileRecord(
                         path_id=path_id,
@@ -894,6 +935,19 @@ class FileWorkflowService:
 
                     result["success"] = True
                     scan_progress_manager.update_file_progress(path_id, operation_id, file_size)
+                    scan_progress_manager.complete_file_operation(
+                        path_id, operation_id, "move_to_hot", success=True
+                    )
+                    return result
+                except SafeThawMoveError as safe_err:
+                    logger.warning(
+                        "Skipping legacy thaw for safety (%s): %s -> %s",
+                        safe_err,
+                        cold_reference,
+                        hot_path,
+                    )
+                    result["success"] = True
+                    result["skipped"] = True
                     scan_progress_manager.complete_file_operation(
                         path_id, operation_id, "move_to_hot", success=True
                     )

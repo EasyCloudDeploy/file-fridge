@@ -2,7 +2,11 @@ import platform
 
 import pytest
 
-from app.utils.network_detection import check_atime_availability, is_network_mount
+from app.utils.network_detection import (
+    _unescape_proc_mounts_field,
+    check_atime_availability,
+    is_network_mount,
+)
 
 
 @pytest.mark.unit
@@ -94,3 +98,11 @@ class TestNetworkDetection:
         monkeypatch.setattr(Path, "resolve", mock_resolve)
 
         assert is_network_mount("/some/path") is False
+
+
+@pytest.mark.unit
+def test_unescape_proc_mounts_field():
+    assert _unescape_proc_mounts_field("/mnt/foo\\040bar") == "/mnt/foo bar"
+    assert _unescape_proc_mounts_field("a\\011b") == "a\tb"
+    assert _unescape_proc_mounts_field("line\\012end") == "line\nend"
+    assert _unescape_proc_mounts_field("back\\134slash") == "back\\slash"

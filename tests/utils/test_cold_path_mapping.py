@@ -55,3 +55,17 @@ def test_hot_destination_allows_missing_or_symlink(tmp_path: Path):
     symlink = hot_root / "sym.mkv"
     symlink.symlink_to(real)
     assert hot_destination_is_safe(symlink, hot_root) is True
+
+
+@pytest.mark.unit
+def test_hot_destination_allows_symlink_pointing_outside_hot_root(tmp_path: Path):
+    """Lexical containment: thaw replaces a stale symlink at the mapped hot path."""
+    hot_root = tmp_path / "hot"
+    hot_root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "data.mkv"
+    victim.write_text("x")
+    link = hot_root / "plex.mkv"
+    link.symlink_to(victim)
+    assert hot_destination_is_safe(link, hot_root) is True
