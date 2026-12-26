@@ -4,7 +4,8 @@ import hashlib
 import logging
 import mimetypes
 from pathlib import Path
-from typing import Optional, Tuple
+
+from app.utils.noatime_io import open_readonly_noatime
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +14,7 @@ class FileMetadataExtractor:
     """Service for extracting file metadata."""
 
     @staticmethod
-    def compute_sha256(file_path: Path, chunk_size: int = 8192) -> Optional[str]:
+    def compute_sha256(file_path: Path, chunk_size: int = 8192) -> str | None:
         """
         Compute SHA256 hash of a file.
 
@@ -29,7 +30,7 @@ class FileMetadataExtractor:
                 return None
 
             sha256_hash = hashlib.sha256()
-            with open(file_path, "rb") as f:
+            with open_readonly_noatime(file_path) as f:
                 for chunk in iter(lambda: f.read(chunk_size), b""):
                     sha256_hash.update(chunk)
 
@@ -39,7 +40,7 @@ class FileMetadataExtractor:
             return None
 
     @staticmethod
-    def extract_metadata(file_path: Path) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    def extract_metadata(file_path: Path) -> tuple[str | None, str | None, str | None]:
         """
         Extract file extension, MIME type, and compute hash.
 

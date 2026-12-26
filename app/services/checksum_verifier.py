@@ -4,9 +4,9 @@ import hashlib
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Optional
 
 from app.config import settings
+from app.utils.noatime_io import open_readonly_noatime
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +15,7 @@ class ChecksumVerifier:
     """Service for calculating and verifying file checksums."""
 
     @staticmethod
-    def calculate_checksum(file_path: Path, algorithm: str = "sha256") -> Optional[str]:
+    def calculate_checksum(file_path: Path, algorithm: str = "sha256") -> str | None:
         """
         Calculate SHA256 checksum of a file.
 
@@ -30,7 +30,7 @@ class ChecksumVerifier:
             hash_func = hashlib.new(algorithm)
             chunk_size = 65536  # 64KB chunks for memory efficiency
 
-            with Path(file_path).open("rb") as f:
+            with open_readonly_noatime(Path(file_path)) as f:
                 while chunk := f.read(chunk_size):
                     hash_func.update(chunk)
 
@@ -107,7 +107,7 @@ class ChecksumVerifier:
         return matches
 
     @staticmethod
-    def calculate_checksum_for_file_inventory(file_path: Path, file_size: int) -> Optional[str]:
+    def calculate_checksum_for_file_inventory(file_path: Path, file_size: int) -> str | None:
         """
         Calculate checksum for FileInventory, respecting size limit from config.
 
@@ -135,7 +135,7 @@ class ChecksumVerifier:
     @staticmethod
     def calculate_checksum_batch(
         file_paths: list[Path], max_workers: int = 4
-    ) -> dict[Path, Optional[str]]:
+    ) -> dict[Path, str | None]:
         """
         Calculate checksums for multiple files in parallel.
 

@@ -3,7 +3,6 @@
 import logging
 import tempfile
 from pathlib import Path
-from typing import Optional, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -21,6 +20,7 @@ from app.services.audit_trail_service import audit_trail_service
 from app.services.checksum_verifier import checksum_verifier
 from app.services.cold_storage_backends import get_backend
 from app.services.file_mover import preserve_directory_structure
+from app.utils.process_io import is_file_open_by_other_process
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +34,9 @@ class FileFreezer:
         monitored_path: MonitoredPath,
         storage_location: ColdStorageLocation,
         pin: bool = False,
-        db: Optional[Session] = None,
-        initiated_by: Optional[str] = None,
-    ) -> Tuple[bool, Optional[str], Optional[str]]:
+        db: Session | None = None,
+        initiated_by: str | None = None,
+    ) -> tuple[bool, str | None, str | None]:
         """
         Move a file from hot storage to cold storage.
 
@@ -71,6 +71,13 @@ class FileFreezer:
 
             if not source_path.exists() and not source_path.is_symlink():
                 return False, f"File not found: {source_path}", None
+
+            if source_path.is_file() and is_file_open_by_other_process(source_path):
+                return (
+                    False,
+                    f"File is open by another process; will retry on next scan: {source_path}",
+                    None,
+                )
 
             # Calculate destination path preserving directory structure
             base_source = Path(monitored_path.source_path)
@@ -162,7 +169,9 @@ class FileFreezer:
                         encrypted_temp_path = None
                         storage_reference = None
                         try:
-                            encrypted_relative_path = relative_path.with_name(f"ffenc_{locked_file.id}.ffenc")
+                            encrypted_relative_path = relative_path.with_name(
+                                f"ffenc_{locked_file.id}.ffenc"
+                            )
                             with tempfile.NamedTemporaryFile(
                                 prefix="file-fridge-", suffix=".ffenc", delete=False
                             ) as encrypted_tmp:

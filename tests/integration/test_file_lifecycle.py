@@ -290,8 +290,7 @@ def test_file_lifecycle_non_existent_file(monitored_path_with_locations, db_sess
     Test that the workflow handles a file disappearing between scan and process.
 
     When _process_single_file detects the file is gone it returns
-    {"success": True, "skipped": True}.  process_path counts any success=True result
-    as files_moved += 1, so files_moved == 1 even for a skipped file.
+    {"success": True, "skipped": True}. Skipped freezes do not increment files_moved.
     """
     monitored_path, hot_path, cold_path = monitored_path_with_locations
     monitored_path.operation_type = "move"
@@ -315,9 +314,7 @@ def test_file_lifecycle_non_existent_file(monitored_path_with_locations, db_sess
 
         # _scan_path found the file before it vanished
         assert results["files_found"] == 1
-        # success=True → files_moved is incremented (by design; skipped files are
-        # treated as successfully handled, not as failures)
-        assert results["files_moved"] == 1
+        assert results["files_moved"] == 0
         assert results["errors"] == []
 
     # Clean up the file (it was never actually moved by the mock)

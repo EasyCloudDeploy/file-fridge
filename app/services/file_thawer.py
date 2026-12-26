@@ -3,8 +3,8 @@
 import logging
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from app.models import (
 from app.services.audit_trail_service import audit_trail_service
 from app.services.checksum_verifier import checksum_verifier
 from app.services.cold_storage_backends import get_backend
+from app.utils.process_io import is_file_open_by_other_process
 
 logger = logging.getLogger(__name__)
 
@@ -52,19 +53,17 @@ class FileThawer:
             os.utime(str(final_destination), ns=(stat_info.st_atime_ns, stat_info.st_mtime_ns))
             source.unlink()
         except Exception:
-            logger.exception(
-                "Failed to copy metadata or remove source in staged thaw finalization"
-            )
+            logger.exception("Failed to copy metadata or remove source in staged thaw finalization")
             raise
 
     @staticmethod
     def thaw_file(
         file_record: FileRecord,
         pin: bool = False,
-        db: Optional[Session] = None,
-        initiated_by: Optional[str] = None,
-        progress_callback: Optional[Callable[[int], None]] = None,
-    ) -> Tuple[bool, Optional[str]]:
+        db: Session | None = None,
+        initiated_by: str | None = None,
+        progress_callback: Callable[[int], None] | None = None,
+    ) -> tuple[bool, str | None]:
         """
         Move a file back from cold storage to hot storage while preserving timestamps.
 
@@ -83,8 +82,15 @@ class FileThawer:
         try:
             cold_path = Path(file_record.cold_storage_path)
             original_path = Path(file_record.original_path)
-            prepared_path: Optional[Path] = None
-            prepared_stat: Optional[os.stat_result] = None
+
+            if cold_path.is_file() and is_file_open_by_other_process(cold_path):
+                return (
+                    False,
+                    f"File is open by another process; will retry on next scan: {cold_path}",
+                )
+
+            prepared_path: Path | None = None
+            prepared_stat: os.stat_result | None = None
             storage_location = None
             operation_mode = file_record.operation_type
             if file_record.cold_storage_location_id:
@@ -390,8 +396,8 @@ class FileThawer:
     def _move_preserving_timestamps(
         source: Path,
         destination: Path,
-        progress_callback: Optional[Callable[[int], None]] = None,
-    ) -> Tuple[Path, os.stat_result]:
+        progress_callback: Callable[[int], None] | None = None,
+    ) -> tuple[Path, os.stat_result]:
         """Move file while preserving all timestamps (mtime, atime)."""
         # Get original timestamps before moving
         stat_info = source.stat()
