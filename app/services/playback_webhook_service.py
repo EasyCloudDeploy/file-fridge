@@ -1,0 +1,284 @@
+"""Resolve playback events to cold files and trigger immediate thaws."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import ColdStorageLocation, FileInventory, FileRecord, MonitoredPath, StorageType
+from app.services.cold_storage_backends import get_backend
+from app.services.file_workflow_service import FileWorkflowService
+from app.services.playback_thaw_queue import playback_thaw_queue
+from app.services.playback_webhook_parser import ParsedPlaybackEvent
+from app.utils.cold_path_mapping import relative_path_under_root, resolve_hot_path_for_cold_file
+from app.utils.playback_paths import (
+    episode_filename_variants,
+    find_next_cold_episode_paths,
+    parse_episode_from_filename,
+    translate_incoming_playback_path,
+)
+from app.utils.safe_thaw_move import is_regular_file_nofollow
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class PlaybackWebhookResult:
+    accepted: bool
+    ignored: bool
+    message: str
+    queued: list[str]
+    duplicates: list[str]
+    skipped: list[str]
+
+
+class PlaybackWebhookService:
+    """Resolve Plex/Tautulli play events and queue thaws."""
+
+    def __init__(self) -> None:
+        self._workflow = FileWorkflowService()
+
+    def handle_event(self, db: Session, event: ParsedPlaybackEvent) -> PlaybackWebhookResult:
+        if not event.should_thaw:
+            return PlaybackWebhookResult(
+                accepted=True,
+                ignored=True,
+                message=f"Ignored event {event.raw_event!r}",
+                queued=[],
+                duplicates=[],
+                skipped=[],
+            )
+
+        cold_paths, skipped = self._resolve_cold_paths(db, event)
+        if not cold_paths:
+            return PlaybackWebhookResult(
+                accepted=True,
+                ignored=False,
+                message="No cold storage file resolved for playback event",
+                queued=[],
+                duplicates=[],
+                skipped=skipped,
+            )
+
+        expanded: list[Path] = []
+        for cold_path in cold_paths:
+            expanded.append(cold_path)
+            expanded.extend(self._pre_thaw_episodes(db, cold_path))
+
+        # Preserve order, dedupe by resolved path
+        seen: set[str] = set()
+        unique_paths: list[Path] = []
+        for path in expanded:
+            key = str(path)
+            try:
+                key = str(path.resolve())
+            except OSError:
+                pass
+            if key in seen:
+                continue
+            seen.add(key)
+            unique_paths.append(path)
+
+        queued, duplicates = playback_thaw_queue.enqueue(
+            unique_paths, lambda cold: self._thaw_cold_path(cold)
+        )
+        return PlaybackWebhookResult(
+            accepted=True,
+            ignored=False,
+            message="Playback thaw queued",
+            queued=queued,
+            duplicates=duplicates,
+            skipped=skipped,
+        )
+
+    def _thaw_cold_path(self, cold_path: Path) -> None:
+        db = SessionLocal()
+        try:
+            binding = self._binding_for_cold_path(db, cold_path)
+            if binding is None:
+                logger.info("Playback thaw: no monitored path for %s", cold_path)
+                return
+            monitored_path, location, hot_path = binding
+            self._workflow._thaw_single_file(
+                hot_path,
+                cold_path,
+                monitored_path,
+                skip_open_file_check=True,
+            )
+        finally:
+            db.close()
+
+    def _binding_for_cold_path(
+        self, db: Session, cold_path: Path
+    ) -> tuple[MonitoredPath, ColdStorageLocation, Path] | None:
+        cold_resolved = cold_path
+        try:
+            if cold_path.is_symlink():
+                return None
+            cold_resolved = cold_path.resolve()
+        except OSError:
+            return None
+
+        if not is_regular_file_nofollow(cold_resolved):
+            return None
+
+        paths = db.query(MonitoredPath).filter(MonitoredPath.enabled.is_(True)).all()
+        for monitored_path in paths:
+            for location in monitored_path.storage_locations:
+                try:
+                    backend = get_backend(location)
+                except Exception:
+                    continue
+                if backend.backend_name() != "local":
+                    continue
+                cold_root = Path(location.path)
+                if relative_path_under_root(cold_resolved, cold_root) is None:
+                    continue
+                hot_path = resolve_hot_path_for_cold_file(
+                    db, monitored_path, location, str(cold_resolved)
+                )
+                if hot_path is None:
+                    continue
+                return monitored_path, location, hot_path
+        return None
+
+    def _resolve_cold_paths(
+        self, db: Session, event: ParsedPlaybackEvent
+    ) -> tuple[list[Path], list[str]]:
+        skipped: list[str] = []
+        if event.file_path:
+            translated = translate_incoming_playback_path(event.file_path)
+            cold_candidate = Path(translated)
+            binding = self._binding_for_cold_path(db, cold_candidate)
+            if binding is None:
+                skipped.append(translated)
+                return [], skipped
+            monitored_path, location, hot_path = binding
+            if self._hot_already_has_file(hot_path):
+                skipped.append(f"already_hot:{hot_path}")
+                return [], skipped
+            return [cold_candidate.resolve()], skipped
+
+        metadata_matches = self._resolve_from_metadata(db, event)
+        if not metadata_matches:
+            skipped.append("metadata_unmatched")
+        return metadata_matches, skipped
+
+    def _hot_already_has_file(self, hot_path: Path) -> bool:
+        try:
+            return is_regular_file_nofollow(hot_path)
+        except OSError:
+            return False
+
+    def _resolve_from_metadata(self, db: Session, event: ParsedPlaybackEvent) -> list[Path]:
+        if event.media_type == "episode" or (
+            event.season_num is not None and event.episode_num is not None
+        ):
+            return self._resolve_episode_metadata(db, event)
+        if event.media_type == "movie" or event.title:
+            return self._resolve_movie_metadata(db, event)
+        return []
+
+    def _resolve_movie_metadata(self, db: Session, event: ParsedPlaybackEvent) -> list[Path]:
+        if not event.title:
+            return []
+        needle = self._normalize_match_string(event.title)
+        return self._search_cold_filenames(
+            db, lambda name: needle in self._normalize_match_string(name)
+        )
+
+    def _resolve_episode_metadata(self, db: Session, event: ParsedPlaybackEvent) -> list[Path]:
+        season = event.season_num
+        episode = event.episode_num
+        if season is None or episode is None:
+            return []
+
+        variants: set[str] = set()
+        for ext in (".mkv", ".mp4", ".avi", ".m4v", ".wmv"):
+            variants.update(episode_filename_variants(season, episode, ext))
+
+        show_needle = self._normalize_match_string(event.show_title) if event.show_title else None
+
+        def matches(name: str) -> bool:
+            episode_hit = name in variants or parse_episode_from_filename(name) is not None
+            if not episode_hit:
+                episode_hit = re.search(rf"(?i)s{season:02d}e{episode:02d}", name) is not None
+            if not episode_hit:
+                return False
+            if show_needle and show_needle not in self._normalize_match_string(name):
+                return False
+            return True
+
+        return self._search_cold_filenames(db, matches)
+
+    def _search_cold_filenames(self, db: Session, predicate) -> list[Path]:
+        results: list[Path] = []
+        inv_rows = (
+            db.query(FileInventory).filter(FileInventory.storage_type == StorageType.COLD).all()
+        )
+        for row in inv_rows:
+            path = Path(row.file_path)
+            if not predicate(path.name):
+                continue
+            binding = self._binding_for_cold_path(db, path)
+            if binding is None:
+                continue
+            _, _, hot_path = binding
+            if self._hot_already_has_file(hot_path):
+                continue
+            results.append(path.resolve())
+            return results
+
+        # Fallback: scan cold storage roots (single directory depth via inventory only first)
+        record_rows = db.query(FileRecord).all()
+        for row in record_rows:
+            if not row.cold_storage_path:
+                continue
+            path = Path(row.cold_storage_path)
+            if not path.exists():
+                continue
+            if not predicate(path.name):
+                continue
+            binding = self._binding_for_cold_path(db, path)
+            if binding is None:
+                continue
+            _, _, hot_path = binding
+            if self._hot_already_has_file(hot_path):
+                continue
+            return [path.resolve()]
+        return results
+
+    @staticmethod
+    def _normalize_match_string(value: str) -> str:
+        cleaned = re.sub(r"[^a-z0-9]+", "", value.lower())
+        return cleaned
+
+    def _pre_thaw_episodes(self, db: Session, cold_file: Path) -> list[Path]:
+        cap = max(0, min(settings.playback_webhook_pre_thaw_next_episodes, 5))
+
+        def is_on_hot(candidate_cold: Path) -> bool:
+            binding = self._binding_for_cold_path(db, candidate_cold)
+            if binding is None:
+                return True
+            _, _, hot_path = binding
+            return self._hot_already_has_file(hot_path)
+
+        def is_cold_regular(candidate: Path) -> bool:
+            binding = self._binding_for_cold_path(db, candidate)
+            return binding is not None and is_regular_file_nofollow(candidate)
+
+        return find_next_cold_episode_paths(
+            cold_file,
+            cap,
+            is_on_hot=is_on_hot,
+            is_cold_regular_file=is_cold_regular,
+        )
+
+
+playback_webhook_service = PlaybackWebhookService()

@@ -781,6 +781,23 @@ class BulkActionResult(BaseModel):
     message: Optional[str] = None
 
 
+class PlaybackWebhookResponse(BaseModel):
+    """Response for Plex/Tautulli playback webhooks."""
+
+    status: str = Field(..., description="Processing status (accepted)")
+    ignored: bool = Field(
+        default=False, description="True when the event was ignored (non-play/resume)"
+    )
+    message: str = Field(..., description="Human-readable result summary")
+    queued: list[str] = Field(default_factory=list, description="Cold paths queued for thaw")
+    duplicates: list[str] = Field(
+        default_factory=list, description="Paths skipped because a thaw was already in flight"
+    )
+    skipped: list[str] = Field(
+        default_factory=list, description="Paths or lookups skipped (already hot, unresolved, etc.)"
+    )
+
+
 class BulkActionResponse(BaseModel):
     """Response for bulk operations."""
 
@@ -998,10 +1015,6 @@ class P2PPullResponse(BaseModel):
     errors: List[P2PPullErrorItem]
 
 
-
-
-
-
 class RelocationTaskBase(BaseModel):
     """Base schema for relocation tasks."""
 
@@ -1048,8 +1061,6 @@ class FreezingFileSchema(BaseModel):
     eta_seconds: Optional[int] = None
     percent_complete: int = 0
     error_message: Optional[str] = None
-
-
 
 
 class ConflictCheckRequest(BaseModel):

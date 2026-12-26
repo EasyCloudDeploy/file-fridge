@@ -63,6 +63,7 @@ class FileThawer:
         db: Session | None = None,
         initiated_by: str | None = None,
         progress_callback: Callable[[int], None] | None = None,
+        skip_open_file_check: bool = False,
     ) -> tuple[bool, str | None]:
         """
         Move a file back from cold storage to hot storage while preserving timestamps.
@@ -83,7 +84,11 @@ class FileThawer:
             cold_path = Path(file_record.cold_storage_path)
             original_path = Path(file_record.original_path)
 
-            if cold_path.is_file() and is_file_open_by_other_process(cold_path):
+            if (
+                not skip_open_file_check
+                and cold_path.is_file()
+                and is_file_open_by_other_process(cold_path)
+            ):
                 return (
                     False,
                     f"File is open by another process; will retry on next scan: {cold_path}",

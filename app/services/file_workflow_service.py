@@ -791,7 +791,14 @@ class FileWorkflowService:
             return None
         return location
 
-    def _thaw_single_file(self, symlink_path, cold_storage_path, path: MonitoredPath) -> dict:
+    def _thaw_single_file(
+        self,
+        symlink_path,
+        cold_storage_path,
+        path: MonitoredPath,
+        *,
+        skip_open_file_check: bool = False,
+    ) -> dict:
         """Thaw a single file (move back from cold to hot storage)."""
         result = {
             "success": False,
@@ -859,7 +866,7 @@ class FileWorkflowService:
                     )
                     return result
 
-                if is_file_open_by_other_process(local_cold_path):
+                if not skip_open_file_check and is_file_open_by_other_process(local_cold_path):
                     logger.info(
                         "Skipping thaw: cold file is open by another process: %s",
                         local_cold_path,
@@ -946,7 +953,9 @@ class FileWorkflowService:
                             checksum_before=checksum_before,
                             checksum_after=checksum_after,
                             success=True,
-                            initiated_by="automatic_scan",
+                            initiated_by=(
+                                "playback_webhook" if skip_open_file_check else "automatic_scan"
+                            ),
                         )
                     else:
                         db.commit()
@@ -999,8 +1008,9 @@ class FileWorkflowService:
                 file_record=file_record,
                 pin=False,
                 db=db,
-                initiated_by="automatic_scan",
+                initiated_by="playback_webhook" if skip_open_file_check else "automatic_scan",
                 progress_callback=progress_callback,
+                skip_open_file_check=skip_open_file_check,
             )
             if not success:
                 if inventory_entry and old_status is not None:

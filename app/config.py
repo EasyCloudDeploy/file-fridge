@@ -3,7 +3,6 @@
 import logging
 import sys
 from pathlib import Path
-from typing import Optional
 
 from pydantic import computed_field, model_validator
 from pydantic_settings import BaseSettings
@@ -49,7 +48,7 @@ class Settings(BaseSettings):
 
     # Optional file path for logging
     # Override via LOG_FILE_PATH environment variable
-    log_file_path: Optional[str] = None
+    log_file_path: str | None = None
 
     # Override via MAX_FILE_SIZE_MB environment variable
     max_file_size_mb: int = 10240
@@ -60,12 +59,12 @@ class Settings(BaseSettings):
     # Path prefix translation for containerized environments
     # Override via CONTAINER_PATH_PREFIX environment variable
     # This is the path prefix as seen inside the container (e.g., "/data")
-    container_path_prefix: Optional[str] = None
+    container_path_prefix: str | None = None
 
     # Override via HOST_PATH_PREFIX environment variable
     # This is the path prefix as seen on the host (e.g., "/mnt/data")
     # Used when creating symlinks to ensure they work from the host perspective
-    host_path_prefix: Optional[str] = None
+    host_path_prefix: str | None = None
 
     # UI
     # Override via APP_NAME environment variable
@@ -73,7 +72,7 @@ class Settings(BaseSettings):
 
     # Friendly name for this instance (e.g., "Homelab-Server-1")
     # Override via INSTANCE_NAME environment variable
-    instance_name: Optional[str] = None
+    instance_name: str | None = None
 
     # Override via APP_VERSION environment variable
     # If not set, will read from VERSION file if it exists
@@ -113,14 +112,14 @@ class Settings(BaseSettings):
     # Override via P2P_LISTEN_PORT.
     p2p_listen_port: int = 9119
 
-    ff_instance_url: Optional[str] = None
+    ff_instance_url: str | None = None
 
     # SMTP Server Settings (override via SMTP_HOST, SMTP_PORT, etc.)
-    smtp_host: Optional[str] = None
+    smtp_host: str | None = None
     smtp_port: int = 587
-    smtp_user: Optional[str] = None
-    smtp_password: Optional[str] = None
-    smtp_sender: Optional[str] = None
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_sender: str | None = None
     smtp_use_tls: bool = True
 
     # Security settings for remote connections
@@ -136,7 +135,7 @@ class Settings(BaseSettings):
     # Override via SECRET_KEY environment variable
     # Secret key for JWT signing - required for production
     # IMPORTANT: This must be set for application to start
-    secret_key: Optional[str] = None
+    secret_key: str | None = None
 
     # Encryption key file path for sensitive data (SMTP passwords, etc.)
     # Override via ENCRYPTION_KEY_FILE environment variable
@@ -148,6 +147,19 @@ class Settings(BaseSettings):
 
     # JWT algorithm (HS256 is HMAC with SHA-256)
     algorithm: str = "HS256"
+
+    # Plex / Tautulli playback webhooks (immediate thaw on play)
+    # Override via PLAYBACK_WEBHOOK_TOKEN — shared secret for query/header auth (Plex cannot set headers)
+    playback_webhook_token: str | None = None
+
+    # Map paths in webhook payloads to local filesystem paths (e.g. Tautulli container mount vs host)
+    # Override via PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX / PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX
+    playback_webhook_incoming_path_prefix: str | None = None
+    playback_webhook_local_path_prefix: str | None = None
+
+    # Episodes: queue thaw for the next N files in the same season folder (0 disables, max 5 enforced in code)
+    # Override via PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES
+    playback_webhook_pre_thaw_next_episodes: int = 1
 
     @model_validator(mode="after")
     def read_version_file(self):
