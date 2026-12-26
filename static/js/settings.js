@@ -43,6 +43,10 @@ function initSettingsPage() {
                 loadSmtpConfig();
             }
 
+            if (sectionId === 'playback-webhooks') {
+                loadPlaybackWebhookConfig();
+            }
+
             // Update URL hash without jumping
             history.pushState(null, null, '#' + sectionId);
         });
@@ -417,6 +421,9 @@ function initSettingsPage() {
             if (globalThis.location.hash === '#smtp') {
                 loadSmtpConfig();
             }
+            if (globalThis.location.hash === '#playback-webhooks') {
+                loadPlaybackWebhookConfig();
+            }
         }
     }
 
@@ -425,6 +432,9 @@ function initSettingsPage() {
     // Listen for tab switch to users
     navLinks.forEach(link => {
         link.addEventListener('click', function () {
+            if (this.dataset.section === 'playback-webhooks') {
+                loadPlaybackWebhookConfig();
+            }
             if (this.dataset.section === 'users') {
                 loadUsers();
             }
@@ -699,6 +709,265 @@ function initSettingsPage() {
             console.error('Error loading SMTP config:', error);
             showToast('Failed to connect to server for SMTP settings', 'error');
         }
+    }
+
+    // --- Playback Webhooks ---
+
+    function setPlaybackWebhookBadge(config) {
+        const badge = document.getElementById('playback-webhook-status-badge');
+        if (!badge) return;
+        badge.className = 'badge';
+        if (config.is_token_env_configured) {
+            badge.classList.add('bg-warning', 'text-dark');
+            badge.textContent = 'Managed by Environment Variable';
+        } else if (config.token_configured) {
+            badge.classList.add('bg-success');
+            badge.textContent = 'Configured in Web UI';
+        } else {
+            badge.classList.add('bg-secondary');
+            badge.textContent = 'Not Configured';
+        }
+    }
+
+    function setFieldEnvLock(input, hintEl, canEdit, envName) {
+        if (!input) return;
+        input.disabled = !canEdit;
+        if (hintEl) {
+            hintEl.textContent = canEdit ? '' : `Managed by environment variable ${envName}`;
+        }
+    }
+
+    async function loadPlaybackWebhookConfig() {
+        const rotateBtn = document.getElementById('playback-webhook-rotate-btn');
+        const clearBtn = document.getElementById('playback-webhook-clear-btn');
+        const envWarning = document.getElementById('playback-webhook-env-warning');
+        const envWarningText = document.getElementById('playback-webhook-env-warning-text');
+
+        try {
+            const response = await authenticatedFetch('/api/v1/settings/playback-webhook');
+            if (!response.ok) {
+                showToast('Failed to load playback webhook settings', 'error');
+                return;
+            }
+            const config = await response.json();
+            setPlaybackWebhookBadge(config);
+
+            const incoming = document.getElementById('playback-incoming-prefix');
+            const local = document.getElementById('playback-local-prefix');
+            const preThaw = document.getElementById('playback-pre-thaw');
+            if (incoming) incoming.value = config.incoming_path_prefix || '';
+            if (local) local.value = config.local_path_prefix || '';
+            if (preThaw) preThaw.value = config.pre_thaw_next_episodes ?? 1;
+
+            setFieldEnvLock(
+                incoming,
+                document.getElementById('playback-incoming-prefix-hint'),
+                config.can_edit_incoming_path_prefix,
+                'PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX'
+            );
+            setFieldEnvLock(
+                local,
+                document.getElementById('playback-local-prefix-hint'),
+                config.can_edit_local_path_prefix,
+                'PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX'
+            );
+            setFieldEnvLock(
+                preThaw,
+                document.getElementById('playback-pre-thaw-hint'),
+                config.can_edit_pre_thaw_next_episodes,
+                'PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES'
+            );
+
+            const saveBtn = document.getElementById('save-playback-webhook-btn');
+            const settingsEditable = config.can_edit_incoming_path_prefix
+                || config.can_edit_local_path_prefix
+                || config.can_edit_pre_thaw_next_episodes;
+            if (saveBtn) saveBtn.disabled = !settingsEditable;
+
+            if (config.is_token_env_configured) {
+                envWarning?.classList.remove('d-none');
+                if (envWarningText) {
+                    envWarningText.textContent =
+                        'PLAYBACK_WEBHOOK_TOKEN is set in the environment. Token rotation and clearing are disabled; path and pre-thaw fields may also be environment-managed.';
+                }
+                if (rotateBtn) {
+                    rotateBtn.disabled = true;
+                    rotateBtn.title = 'Token is managed by PLAYBACK_WEBHOOK_TOKEN';
+                }
+                if (clearBtn) {
+                    clearBtn.disabled = true;
+                    clearBtn.title = 'Token is managed by PLAYBACK_WEBHOOK_TOKEN';
+                }
+            } else {
+                envWarning?.classList.add('d-none');
+                if (rotateBtn) {
+                    rotateBtn.disabled = false;
+                    rotateBtn.title = '';
+                }
+                if (clearBtn) {
+                    clearBtn.disabled = false;
+                    clearBtn.title = '';
+                }
+            }
+        } catch (error) {
+            console.error('Error loading playback webhook settings:', error);
+            showToast('Failed to connect for playback webhook settings', 'error');
+        }
+    }
+
+    function showPlaybackWebhookTokenReveal(token) {
+        const reveal = document.getElementById('playback-webhook-token-reveal');
+        const tokenInput = document.getElementById('playback-webhook-token-value');
+        const plexUrlInput = document.getElementById('playback-webhook-plex-url');
+        if (!reveal || !tokenInput || !plexUrlInput) return;
+        tokenInput.value = token;
+        const origin = globalThis.location.origin;
+        plexUrlInput.value = `${origin}/api/v1/webhooks/plex?token=${encodeURIComponent(token)}`;
+        reveal.classList.remove('d-none');
+    }
+
+    const playbackRotateBtn = document.getElementById('playback-webhook-rotate-btn');
+    if (playbackRotateBtn) {
+        playbackRotateBtn.addEventListener('click', async () => {
+            playbackRotateBtn.disabled = true;
+            try {
+                const response = await authenticatedFetch('/api/v1/settings/playback-webhook/token/rotate', {
+                    method: 'POST'
+                });
+                if (response.ok) {
+                    const data = await response.json();
+                    showPlaybackWebhookTokenReveal(data.token);
+                    showToast('Playback webhook token rotated', 'success');
+                    await loadPlaybackWebhookConfig();
+                } else {
+                    const err = await response.json();
+                    showToast(err.detail || 'Failed to rotate token', 'error');
+                }
+            } catch (error) {
+                showToast('Connection error', 'error');
+            } finally {
+                await loadPlaybackWebhookConfig();
+            }
+        });
+    }
+
+    const playbackClearBtn = document.getElementById('playback-webhook-clear-btn');
+    if (playbackClearBtn) {
+        playbackClearBtn.addEventListener('click', async () => {
+            const confirmed = await showConfirmModal({
+                title: 'Revoke playback webhook token?',
+                message: 'Plex and Tautulli webhooks using this token will stop working until you generate a new one.',
+                confirmText: 'Revoke Token',
+                dangerous: true
+            });
+            if (!confirmed) return;
+
+            playbackClearBtn.disabled = true;
+            try {
+                const response = await authenticatedFetch('/api/v1/settings/playback-webhook/token', {
+                    method: 'DELETE'
+                });
+                if (response.ok) {
+                    document.getElementById('playback-webhook-token-reveal')?.classList.add('d-none');
+                    showToast('Playback webhook token cleared', 'success');
+                    await loadPlaybackWebhookConfig();
+                } else {
+                    const err = await response.json();
+                    showToast(err.detail || 'Failed to clear token', 'error');
+                }
+            } catch (error) {
+                showToast('Connection error', 'error');
+            } finally {
+                await loadPlaybackWebhookConfig();
+            }
+        });
+    }
+
+    const copyPlaybackTokenBtn = document.getElementById('playback-webhook-copy-token-btn');
+    if (copyPlaybackTokenBtn) {
+        copyPlaybackTokenBtn.addEventListener('click', async () => {
+            const input = document.getElementById('playback-webhook-token-value');
+            if (!input?.value) return;
+            try {
+                await navigator.clipboard.writeText(input.value);
+                showToast('Token copied', 'success');
+            } catch (e) {
+                input.select();
+            }
+        });
+    }
+
+    const copyPlexUrlBtn = document.getElementById('playback-webhook-copy-plex-url-btn');
+    if (copyPlexUrlBtn) {
+        copyPlexUrlBtn.addEventListener('click', async () => {
+            const input = document.getElementById('playback-webhook-plex-url');
+            if (!input?.value) return;
+            try {
+                await navigator.clipboard.writeText(input.value);
+                showToast('Plex webhook URL copied', 'success');
+            } catch (e) {
+                input.select();
+            }
+        });
+    }
+
+    const playbackSettingsForm = document.getElementById('playback-webhook-settings-form');
+    if (playbackSettingsForm) {
+        playbackSettingsForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const successMsg = document.getElementById('playback-webhook-success-message');
+            const successText = document.getElementById('playback-webhook-success-text');
+            const errorMsg = document.getElementById('playback-webhook-error-message');
+            const errorText = document.getElementById('playback-webhook-error-text');
+            successMsg?.classList.add('d-none');
+            errorMsg?.classList.add('d-none');
+
+            const preThawRaw = document.getElementById('playback-pre-thaw')?.value;
+            const preThaw = parseInt(preThawRaw, 10);
+            if (Number.isNaN(preThaw) || preThaw < 0 || preThaw > 5) {
+                if (errorMsg && errorText) {
+                    errorText.textContent = 'Pre-thaw next episodes must be between 0 and 5.';
+                    errorMsg.classList.remove('d-none');
+                }
+                return;
+            }
+
+            const payload = {
+                incoming_path_prefix: document.getElementById('playback-incoming-prefix')?.value ?? '',
+                local_path_prefix: document.getElementById('playback-local-prefix')?.value ?? '',
+                pre_thaw_next_episodes: preThaw
+            };
+
+            setFormButtonLoading('save-playback-webhook', true);
+            try {
+                const response = await authenticatedFetch('/api/v1/settings/playback-webhook', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (response.ok) {
+                    if (successMsg && successText) {
+                        successText.textContent = 'Playback webhook settings saved.';
+                        successMsg.classList.remove('d-none');
+                    }
+                    showToast('Playback webhook settings saved', 'success');
+                    await loadPlaybackWebhookConfig();
+                } else {
+                    const data = await response.json();
+                    if (errorMsg && errorText) {
+                        errorText.textContent = data.detail || 'Failed to save settings.';
+                        errorMsg.classList.remove('d-none');
+                    }
+                }
+            } catch (error) {
+                if (errorMsg && errorText) {
+                    errorText.textContent = 'Connection error. Please try again.';
+                    errorMsg.classList.remove('d-none');
+                }
+            } finally {
+                setFormButtonLoading('save-playback-webhook', false);
+            }
+        });
     }
 
     const smtpConfigForm = document.getElementById('smtp-config-form');

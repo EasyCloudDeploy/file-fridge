@@ -1,6 +1,5 @@
 """Service for calculating storage statistics."""
 
-from typing import Dict, Optional
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -8,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.models import FileInventory, FileStatus, StorageType
 
 
-def get_file_counts_by_storage(db: Session, path_id: Optional[int] = None) -> Dict[str, int]:
+def get_file_counts_by_storage(db: Session, path_id: int | None = None) -> dict[str, int]:
     """
     Get file counts by storage type, optionally filtered by a specific path.
     Only includes files in ACTIVE, MIGRATING, or MOVED statuses.

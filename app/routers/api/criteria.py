@@ -1,7 +1,7 @@
 """API routes for criteria management."""
 
 import logging
-from typing import Annotated, List
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/criteria", tags=["criteria"])
 
 
-@router.get("/path/{path_id}", response_model=List[CriteriaSchema])
+@router.get("/path/{path_id}", response_model=list[CriteriaSchema])
 def list_criteria(path_id: int, db: Annotated[Session, Depends(get_db)]):
     """List all criteria for a path."""
     path = db.query(MonitoredPath).filter(MonitoredPath.id == path_id).first()

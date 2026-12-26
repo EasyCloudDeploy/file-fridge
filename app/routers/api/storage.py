@@ -8,7 +8,7 @@ import logging
 import shutil
 import time
 from pathlib import Path
-from typing import Annotated, List, Optional
+from typing import Annotated
 from urllib.parse import quote as url_quote
 from urllib.parse import urlencode
 
@@ -65,7 +65,7 @@ def _sanitize_backend_config(config: dict) -> dict:
     return redacted
 
 
-def _location_to_schema(location: ColdStorageLocation, path_count: Optional[int] = None):
+def _location_to_schema(location: ColdStorageLocation, path_count: int | None = None):
     backend = get_backend(location)
     capabilities = backend.capabilities()
     raw_backend_config = location.get_backend_config()
@@ -111,7 +111,7 @@ def _location_to_schema(location: ColdStorageLocation, path_count: Optional[int]
     return ColdStorageLocationSchema(**payload)
 
 
-def _can_tolerate_offline(location: ColdStorageLocation, validation_error: Optional[str]) -> bool:
+def _can_tolerate_offline(location: ColdStorageLocation, validation_error: str | None) -> bool:
     """Whether missing local storage should be tolerated for this location."""
     if location.backend_type != ColdStorageBackendType.LOCAL:
         return False
@@ -186,7 +186,7 @@ def _get_google_oauth_redirect_uri(request: Request, db: Session) -> str:
     return str(request.url_for("google_drive_oauth_callback"))
 
 
-@router.get("/stats", response_model=List[StorageStats])
+@router.get("/stats", response_model=list[StorageStats])
 def get_storage_stats(db: Annotated[Session, Depends(get_db)]):
     """Get storage statistics for all cold storage locations."""
     locations = db.query(ColdStorageLocation).all()
@@ -309,7 +309,7 @@ def list_google_drive_files(
     location_id: int,
     db: Annotated[Session, Depends(get_db)],
     limit: int = Query(100, ge=1, le=1000),
-    page_token: Optional[str] = Query(None),
+    page_token: str | None = Query(None),
 ):
     """List File Fridge managed files in a Google Drive cold storage location."""
     location = db.query(ColdStorageLocation).filter(ColdStorageLocation.id == location_id).first()
@@ -402,7 +402,7 @@ def get_google_drive_oauth_metadata(request: Request, db: Annotated[Session, Dep
 # ColdStorageLocation CRUD endpoints
 
 
-@router.get("/locations", response_model=List[ColdStorageLocationWithStats])
+@router.get("/locations", response_model=list[ColdStorageLocationWithStats])
 def list_storage_locations(
     db: Annotated[Session, Depends(get_db)], skip: int = 0, limit: int = 100
 ):
@@ -802,9 +802,9 @@ def start_google_drive_oauth(
 def google_drive_oauth_callback(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
-    code: Optional[str] = Query(None),
-    state: Optional[str] = Query(None),
-    error: Optional[str] = Query(None),
+    code: str | None = Query(None),
+    state: str | None = Query(None),
+    error: str | None = Query(None),
 ):
     """Handle Google OAuth callback and persist refresh token."""
     if error:

@@ -9,8 +9,8 @@ import os
 import secrets
 import socket
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -85,7 +85,7 @@ class P2PService:
         """Stop runtime for P2P features."""
         self._running = False
 
-    def get_network_config(self, db: Session) -> Optional[P2PNetworkConfig]:
+    def get_network_config(self, db: Session) -> P2PNetworkConfig | None:
         return db.query(P2PNetworkConfig).order_by(P2PNetworkConfig.id.asc()).first()
 
     def upsert_network_config(
@@ -96,7 +96,7 @@ class P2PService:
         listen_host: str,
         listen_port: int,
         enabled: bool,
-        psk: Optional[str] = None,
+        psk: str | None = None,
     ) -> P2PNetworkConfig:
         config = self.get_network_config(db)
         if config is None:
@@ -267,14 +267,14 @@ class P2PService:
         host: str,
         port: int,
         psk: str,
-        peer_name: Optional[str],
+        peer_name: str | None,
     ) -> P2PPeer:
         config = self._validate_join_psk(db, psk)
 
         try:
             self._check_peer_reachable(host, port)
             status = P2PPeerStatus.CONNECTED
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
         except OSError:
             status = P2PPeerStatus.DEGRADED
             now = None
@@ -314,10 +314,10 @@ class P2PService:
         host: str,
         port: int,
         psk_hash: str,
-        peer_name: Optional[str],
+        peer_name: str | None,
     ) -> P2PPeer:
         peer_id = f"{host}:{port}"
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         peer = db.query(P2PPeer).filter(P2PPeer.peer_id == peer_id).first()
         if not peer:
             peer = P2PPeer(
@@ -372,7 +372,7 @@ class P2PService:
         return {
             "peer_name": instance_name,
             "peer_id": str(uuid.uuid4()),
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": datetime.now(UTC).isoformat(),
             "files": payload_files,
             "backend": self.backend,
         }
@@ -387,7 +387,7 @@ class P2PService:
     ) -> None:
         peer.peer_name = peer_name or peer.peer_name
         peer.status = P2PPeerStatus.CONNECTED
-        peer.last_seen_at = datetime.now(timezone.utc)
+        peer.last_seen_at = datetime.now(UTC)
 
         db.query(RemoteSharedFileCache).filter(RemoteSharedFileCache.peer_id == peer.id).delete()
 
@@ -420,7 +420,7 @@ class P2PService:
                 mime_type=item.get("mime_type"),
                 file_extension=item.get("file_extension"),
                 path_name=item.get("path_name"),
-                last_announced_at=datetime.now(timezone.utc),
+                last_announced_at=datetime.now(UTC),
             )
             db.add(record)
 
@@ -432,8 +432,8 @@ class P2PService:
         *,
         peer: P2PPeer,
         psk_hash: str,
-        local_host: Optional[str] = None,
-        local_port: Optional[int] = None,
+        local_host: str | None = None,
+        local_port: int | None = None,
     ) -> None:
         url = f"http://{peer.host}:{peer.port}/api/v1/p2p/manifest"
         headers: dict[str, str] = {"X-FF-PSK": psk_hash}
@@ -465,8 +465,8 @@ class P2PService:
         self,
         db: Session,
         *,
-        local_host: Optional[str] = None,
-        local_port: Optional[int] = None,
+        local_host: str | None = None,
+        local_port: int | None = None,
     ) -> int:
         config = self.get_network_config(db)
         if not config or not config.enabled:

@@ -1,13 +1,19 @@
 """File cleanup service - removes records for files that no longer exist."""
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from app.models import ColdStorageLocation, FileInventory, FileRecord, OperationType, FileStatus, StorageType
+from app.models import (
+    ColdStorageLocation,
+    FileInventory,
+    FileRecord,
+    FileStatus,
+    OperationType,
+    StorageType,
+)
 from app.services.cold_storage_backends import get_backend
 
 logger = logging.getLogger(__name__)
@@ -20,7 +26,7 @@ class FileCleanup:
     MAX_SYMLINK_SIZE = 200
 
     @staticmethod
-    def cleanup_missing_files(db: Session, path_id: Optional[int] = None) -> dict:
+    def cleanup_missing_files(db: Session, path_id: int | None = None) -> dict:
         """
         Clean up FileRecord and FileInventory entries for files that no longer exist.
 
@@ -169,8 +175,8 @@ class FileCleanup:
                             db.query(FileInventory)
                             .filter(
                                 FileInventory.path_id == file_record.path_id,
-                                (FileInventory.file_path == file_record.cold_storage_path) |
-                                (FileInventory.file_path == file_record.original_path)
+                                (FileInventory.file_path == file_record.cold_storage_path)
+                                | (FileInventory.file_path == file_record.original_path),
                             )
                             .first()
                         )
@@ -191,7 +197,11 @@ class FileCleanup:
                                 file_path=file_record.original_path,
                                 storage_type=StorageType.HOT,
                                 file_size=file_record.file_size,
-                                file_mtime=datetime.now(timezone.utc) if file_record.moved_at is None else file_record.moved_at,
+                                file_mtime=(
+                                    datetime.now(UTC)
+                                    if file_record.moved_at is None
+                                    else file_record.moved_at
+                                ),
                                 status=FileStatus.MISSING,
                                 cold_storage_location_id=file_record.cold_storage_location_id,
                             )
@@ -230,7 +240,7 @@ class FileCleanup:
         }
 
     @staticmethod
-    def cleanup_missing_inventory_files(db: Session, path_id: Optional[int] = None) -> dict:
+    def cleanup_missing_inventory_files(db: Session, path_id: int | None = None) -> dict:
         """
         Clean up FileInventory entries for files that are marked as 'missing'.
 
@@ -245,8 +255,7 @@ class FileCleanup:
         try:
             # Query for missing FileInventory entries (exclude files missing from cold storage)
             query = db.query(FileInventory).filter(
-                FileInventory.status == "missing",
-                FileInventory.cold_storage_location_id.is_(None)
+                FileInventory.status == "missing", FileInventory.cold_storage_location_id.is_(None)
             )
             if path_id:
                 query = query.filter(FileInventory.path_id == path_id)
@@ -278,7 +287,7 @@ class FileCleanup:
         return results
 
     @staticmethod
-    def cleanup_duplicates(db: Session, path_id: Optional[int] = None) -> dict:
+    def cleanup_duplicates(db: Session, path_id: int | None = None) -> dict:
         """
         Clean up duplicate FileRecord entries.
         Keeps the most recent record for each unique file.
@@ -340,7 +349,7 @@ class FileCleanup:
         return results
 
     @staticmethod
-    def cleanup_symlink_inventory_entries(db: Session, path_id: Optional[int] = None) -> dict:
+    def cleanup_symlink_inventory_entries(db: Session, path_id: int | None = None) -> dict:
         """
         Clean up FileInventory entries that are symlinks.
 
@@ -390,10 +399,10 @@ class FileCleanup:
                     # Also remove entries with suspiciously small file sizes that might be symlinks
                     # Symlinks are typically < MAX_SYMLINK_SIZE bytes (path string length)
                     # AND marked as missing (since they're no longer being scanned)
-                    now = datetime.now(tz=timezone.utc)
+                    now = datetime.now(tz=UTC)
                     last_seen_time = entry.last_seen
                     if last_seen_time.tzinfo is None:
-                        last_seen_time = last_seen_time.replace(tzinfo=timezone.utc)
+                        last_seen_time = last_seen_time.replace(tzinfo=UTC)
                     is_stale_missing = now - last_seen_time > timedelta(hours=24)
 
                     if (

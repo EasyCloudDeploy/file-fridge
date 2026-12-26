@@ -2,7 +2,6 @@
 
 import logging
 from pathlib import Path
-from typing import Dict, Optional
 
 from sqlalchemy.orm import Session
 
@@ -17,7 +16,7 @@ class PathReverser:
     """Handles reversing file operations for a path."""
 
     @staticmethod
-    def reverse_path_operations(path_id: int, db: Session) -> Dict[str, any]:
+    def reverse_path_operations(path_id: int, db: Session) -> dict[str, any]:
         """
         Reverse all file operations for a path (move files back from cold storage).
 
@@ -75,7 +74,7 @@ class PathReverser:
         return results
 
     @staticmethod
-    def _reverse_file_operation(file_record: FileRecord, db: Session) -> tuple[bool, Optional[str]]:
+    def _reverse_file_operation(file_record: FileRecord, db: Session) -> tuple[bool, str | None]:
         """
         Reverse a single file operation.
 

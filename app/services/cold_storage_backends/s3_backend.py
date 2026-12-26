@@ -1,7 +1,7 @@
 """Amazon S3 cold storage backend."""
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 from app.models import ColdStorageLocation, OperationType
@@ -36,7 +36,7 @@ class S3ColdStorageBackend(ColdStorageBackend):
         )
         return session.client("s3", endpoint_url=cfg.get("endpoint_url") or None)
 
-    def _bucket_prefix(self, location: ColdStorageLocation) -> Tuple[str, str]:
+    def _bucket_prefix(self, location: ColdStorageLocation) -> tuple[str, str]:
         cfg = location.get_backend_config()
         bucket = cfg.get("bucket")
         if not bucket:
@@ -52,7 +52,7 @@ class S3ColdStorageBackend(ColdStorageBackend):
             return f"{prefix}/{rel}" if rel else prefix
         return rel
 
-    def _parse_reference(self, storage_reference: str) -> Tuple[str, str]:
+    def _parse_reference(self, storage_reference: str) -> tuple[str, str]:
         parsed = urlparse(storage_reference)
         if parsed.scheme != "s3":
             raise RuntimeError(f"Invalid S3 storage reference: {storage_reference}")
@@ -62,7 +62,7 @@ class S3ColdStorageBackend(ColdStorageBackend):
             raise RuntimeError(f"Invalid S3 storage reference: {storage_reference}")
         return bucket, key
 
-    def validate_location(self, location: ColdStorageLocation) -> Tuple[bool, Optional[str]]:
+    def validate_location(self, location: ColdStorageLocation) -> tuple[bool, str | None]:
         try:
             bucket, _ = self._bucket_prefix(location)
             if not bucket.strip():
@@ -82,8 +82,8 @@ class S3ColdStorageBackend(ColdStorageBackend):
         relative_path: Path,
         location: ColdStorageLocation,
         operation_mode: OperationType,
-        progress_callback: Optional[Callable[[int], None]] = None,
-    ) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
+        progress_callback: Callable[[int], None] | None = None,
+    ) -> tuple[bool, str | None, str | None, str | None]:
         if operation_mode == OperationType.SYMLINK:
             return False, "Operation 'symlink' is not supported by backend 's3'", None, None
 
@@ -110,7 +110,7 @@ class S3ColdStorageBackend(ColdStorageBackend):
         destination_path: Path,
         location: ColdStorageLocation,
         operation_mode: OperationType,
-    ) -> Tuple[bool, Optional[str]]:
+    ) -> tuple[bool, str | None]:
         if operation_mode == OperationType.SYMLINK:
             return False, "Operation 'symlink' is not supported by backend 's3'"
 
@@ -148,7 +148,7 @@ class S3ColdStorageBackend(ColdStorageBackend):
 
     def delete(
         self, storage_reference: str, location: ColdStorageLocation
-    ) -> Tuple[bool, Optional[str]]:
+    ) -> tuple[bool, str | None]:
         try:
             bucket, key = self._parse_reference(storage_reference)
             client = self._client(location)

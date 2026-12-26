@@ -1,9 +1,9 @@
 """Service functions for file migration queries."""
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -27,7 +27,7 @@ from app.services.scan_progress import scan_progress_manager
 logger = logging.getLogger(__name__)
 
 
-def get_freezing_files(db: Session) -> List[FreezingFileSchema]:
+def get_freezing_files(db: Session) -> list[FreezingFileSchema]:
     """
     Return files currently being frozen or thawed.
 
@@ -163,19 +163,19 @@ def get_freezing_files(db: Session) -> List[FreezingFileSchema]:
 def _coerce_iso_to_datetime(value: Any) -> datetime:
     """Convert ISO datetime strings to timezone-aware datetimes for sorting."""
     if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
     if isinstance(value, str) and value:
         try:
             parsed = datetime.fromisoformat(value)
-            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
         except ValueError:
-            return datetime.min.replace(tzinfo=timezone.utc)
-    return datetime.min.replace(tzinfo=timezone.utc)
+            return datetime.min.replace(tzinfo=UTC)
+    return datetime.min.replace(tzinfo=UTC)
 
 
 def _serialize_freeze_thaw_transaction(
-    tx: FileTransactionHistory, locations_by_id: Dict[int, ColdStorageLocation]
-) -> Dict[str, Any]:
+    tx: FileTransactionHistory, locations_by_id: dict[int, ColdStorageLocation]
+) -> dict[str, Any]:
     """Convert audit trail freeze/thaw entries to migration-row payload shape."""
     if tx.transaction_type == TransactionType.FREEZE:
         source_name = "Hot Storage"
@@ -219,7 +219,7 @@ def _serialize_freeze_thaw_transaction(
     }
 
 
-def _serialize_p2p_sync_event(remote_file: RemoteSharedFileCache, peer: P2PPeer) -> Dict[str, Any]:
+def _serialize_p2p_sync_event(remote_file: RemoteSharedFileCache, peer: P2PPeer) -> dict[str, Any]:
     """Convert cached P2P manifest rows into migration-like recent activity rows."""
     sync_time = remote_file.last_announced_at or remote_file.created_at
     file_path = remote_file.display_file_path or remote_file.file_path or ""
@@ -236,7 +236,7 @@ def _serialize_p2p_sync_event(remote_file: RemoteSharedFileCache, peer: P2PPeer)
         "target_location_name": "Local P2P Cache",
         "status": "p2p_synced",
         "created_at": (
-            sync_time.isoformat() if sync_time else datetime.now(timezone.utc).isoformat()
+            sync_time.isoformat() if sync_time else datetime.now(UTC).isoformat()
         ),
         "started_at": None,
         "completed_at": sync_time.isoformat() if sync_time else None,
@@ -250,7 +250,7 @@ def _serialize_p2p_sync_event(remote_file: RemoteSharedFileCache, peer: P2PPeer)
     }
 
 
-def get_recent_p2p_sync_events(db: Session, limit: int = 20) -> List[Dict[str, Any]]:
+def get_recent_p2p_sync_events(db: Session, limit: int = 20) -> list[dict[str, Any]]:
     """Return recent P2P manifest sync/index events for /migrations."""
     rows = (
         db.query(RemoteSharedFileCache, P2PPeer)
@@ -262,10 +262,10 @@ def get_recent_p2p_sync_events(db: Session, limit: int = 20) -> List[Dict[str, A
     return [_serialize_p2p_sync_event(remote_file, peer) for remote_file, peer in rows]
 
 
-def get_recent_migrations(db: Session, limit: int = 20) -> List[Dict[str, Any]]:
+def get_recent_migrations(db: Session, limit: int = 20) -> list[dict[str, Any]]:
     """Return recent migrations including relocations and freeze/thaw operations."""
     relocation_recent = relocation_manager.get_recent_tasks(limit, db)
-    relocation_rows: List[Dict[str, Any]] = []
+    relocation_rows: list[dict[str, Any]] = []
     for item in relocation_recent:
         row = dict(item)
         row["destination_path"] = row.get("new_file_path")
@@ -293,7 +293,7 @@ def get_recent_migrations(db: Session, limit: int = 20) -> List[Dict[str, Any]]:
         if tx.new_storage_location_id:
             location_ids.add(tx.new_storage_location_id)
 
-    locations_by_id: Dict[int, ColdStorageLocation] = {}
+    locations_by_id: dict[int, ColdStorageLocation] = {}
     if location_ids:
         locations_by_id = {
             loc.id: loc

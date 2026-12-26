@@ -2,7 +2,6 @@
 
 import logging
 from pathlib import Path
-from typing import Dict, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -17,7 +16,7 @@ class PathMigrationService:
     """Handles migration of files when cold storage path changes."""
 
     @staticmethod
-    def check_existing_files(old_path: str, path_id: int, db: Session) -> Dict:
+    def check_existing_files(old_path: str, path_id: int, db: Session) -> dict:
         """
         Check if there are files in the old cold storage location.
 
@@ -77,7 +76,7 @@ class PathMigrationService:
     @staticmethod
     def migrate_files(
         old_path: str, new_path: str, path_id: int, db: Session
-    ) -> Tuple[bool, str, Dict]:
+    ) -> tuple[bool, str, dict]:
         """
         Migrate all files from old cold storage path to new path.
 
@@ -197,7 +196,7 @@ class PathMigrationService:
         return success, error_msg, stats
 
     @staticmethod
-    def abandon_files(old_path: str, path_id: int, db: Session) -> Tuple[bool, str]:
+    def abandon_files(old_path: str, path_id: int, db: Session) -> tuple[bool, str]:
         """
         Mark files in old location as abandoned (no database updates).
 

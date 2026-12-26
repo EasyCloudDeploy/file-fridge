@@ -6,8 +6,12 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.config import settings
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 _EPISODE_PATTERNS = (
     re.compile(r"(?i)(?<![0-9])[s](\d{1,2})[ ._-]?[e](\d{1,4})(?![0-9])"),
@@ -36,7 +40,20 @@ def episode_show_stem(name: str) -> str | None:
     return None
 
 
-def translate_incoming_playback_path(raw_path: str) -> str:
+def _effective_path_prefixes(db: Session | None = None) -> tuple[str | None, str | None]:
+    if db is not None:
+        from app.services.instance_config_service import instance_config_service
+
+        incoming = instance_config_service.get_playback_webhook_incoming_path_prefix(db)
+        local = instance_config_service.get_playback_webhook_local_path_prefix(db)
+        return incoming, local
+    return (
+        settings.playback_webhook_incoming_path_prefix,
+        settings.playback_webhook_local_path_prefix,
+    )
+
+
+def translate_incoming_playback_path(raw_path: str, db: Session | None = None) -> str:
     """Replace a configured incoming path prefix with the local filesystem prefix."""
     if not raw_path:
         return raw_path
@@ -44,8 +61,7 @@ def translate_incoming_playback_path(raw_path: str) -> str:
         msg = "Path contains invalid null byte"
         raise ValueError(msg)
     normalized = raw_path.strip()
-    incoming = settings.playback_webhook_incoming_path_prefix
-    local = settings.playback_webhook_local_path_prefix
+    incoming, local = _effective_path_prefixes(db)
     if not incoming or not local:
         return normalized
 

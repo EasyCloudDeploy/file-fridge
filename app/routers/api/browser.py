@@ -3,7 +3,7 @@
 
 import logging
 from pathlib import Path
-from typing import Annotated, Dict
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -70,7 +70,7 @@ def list_directory(
 
         # Get inventory status for all files in this directory
         # Build a map of file_path -> inventory_status
-        inventory_map: Dict[str, str] = {}
+        inventory_map: dict[str, str] = {}
         try:
             # Query all files in the current directory from inventory
             # We must escape the path to prevent wildcard injection (e.g. "path%name")

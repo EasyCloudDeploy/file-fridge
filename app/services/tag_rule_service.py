@@ -4,7 +4,6 @@ import fnmatch
 import logging
 import re
 from pathlib import Path
-from typing import Dict, Optional
 
 from sqlalchemy.orm import Session
 
@@ -208,7 +207,7 @@ class TagRuleService:
         return True
 
     def apply_rules_to_file(
-        self, file: FileInventory, rules: Optional[list[TagRule]] = None
+        self, file: FileInventory, rules: list[TagRule] | None = None
     ) -> int:
         """
         Apply rules to a single file.
@@ -239,7 +238,7 @@ class TagRuleService:
 
         return tags_added
 
-    def apply_all_rules(self) -> Dict[str, int]:
+    def apply_all_rules(self) -> dict[str, int]:
         """
         Apply all enabled tag rules to all files in inventory.
 

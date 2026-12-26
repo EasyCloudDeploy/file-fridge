@@ -4,7 +4,6 @@ import enum
 import json
 import os
 import threading
-from typing import Optional
 
 import sqlalchemy as sa
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
@@ -658,7 +657,7 @@ class Notifier(Base):
     )
 
     @property
-    def smtp_password(self) -> Optional[str]:
+    def smtp_password(self) -> str | None:
         """Decrypt and return SMTP password."""
         if self.smtp_password_encrypted:
             try:
@@ -668,7 +667,7 @@ class Notifier(Base):
         return None
 
     @smtp_password.setter
-    def smtp_password(self, value: Optional[str]):
+    def smtp_password(self, value: str | None):
         """Encrypt and store SMTP password."""
         if value:
             self.smtp_password_encrypted = encryption_manager.encrypt(value)
@@ -761,10 +760,34 @@ class InstanceMetadata(Base):
     smtp_sender = Column(String, nullable=True)
     smtp_use_tls = Column(Boolean, default=True, nullable=True)
 
+    # Playback webhook settings (Plex / Tautulli)
+    playback_webhook_token_encrypted = Column("playback_webhook_token", String, nullable=True)
+    playback_webhook_incoming_path_prefix = Column(String, nullable=True)
+    playback_webhook_local_path_prefix = Column(String, nullable=True)
+    playback_webhook_pre_thaw_next_episodes = Column(Integer, nullable=True)
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     @property
-    def smtp_password(self) -> Optional[str]:
+    def playback_webhook_token(self) -> str | None:
+        """Decrypt and return the dedicated playback webhook token."""
+        if self.playback_webhook_token_encrypted:
+            try:
+                return encryption_manager.decrypt(self.playback_webhook_token_encrypted)
+            except InvalidToken:
+                return self.playback_webhook_token_encrypted
+        return None
+
+    @playback_webhook_token.setter
+    def playback_webhook_token(self, value: str | None):
+        """Encrypt and store the playback webhook token."""
+        if value:
+            self.playback_webhook_token_encrypted = encryption_manager.encrypt(value)
+        else:
+            self.playback_webhook_token_encrypted = None
+
+    @property
+    def smtp_password(self) -> str | None:
         """Decrypt and return SMTP password."""
         if self.smtp_password_encrypted:
             try:
@@ -774,7 +797,7 @@ class InstanceMetadata(Base):
         return None
 
     @smtp_password.setter
-    def smtp_password(self, value: Optional[str]):
+    def smtp_password(self, value: str | None):
         """Encrypt and store SMTP password."""
         if value:
             self.smtp_password_encrypted = encryption_manager.encrypt(value)
@@ -907,8 +930,6 @@ class ConflictResolution(str, enum.Enum):
     OVERWRITE = "OVERWRITE"  # Replace existing file
     RENAME = "RENAME"  # Add suffix to filename (_1, _2, etc)
     COMPARE = "COMPARE"  # Compare checksums, skip if identical, otherwise fail
-
-
 
 
 class SecurityAuditLog(Base):

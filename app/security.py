@@ -3,8 +3,7 @@
 import base64
 import hashlib
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from datetime import UTC, datetime, timedelta
 
 import bcrypt
 from fastapi import Depends, HTTPException, Request, status
@@ -121,7 +120,7 @@ ROLE_PERMISSIONS = {
 }
 
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
     """
     Create a JWT access token.
 
@@ -135,7 +134,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     to_encode = data.copy()
 
     # Set expiration
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     if expires_delta:
         expire = now + expires_delta
     else:
@@ -148,7 +147,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return encoded_jwt
 
 
-def verify_token(token: str) -> Optional[dict]:
+def verify_token(token: str) -> dict | None:
     """
     Verify and decode a JWT token.
 
@@ -278,7 +277,7 @@ class PermissionChecker:
         return any(p in ["*", required, star_tag] for p in user_permissions)
 
 
-def authenticate_user(db: Session, username: str, password: str) -> Optional[User]:
+def authenticate_user(db: Session, username: str, password: str) -> User | None:
     """
     Authenticate a user by username and password.
 

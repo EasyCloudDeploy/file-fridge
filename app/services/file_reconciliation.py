@@ -2,7 +2,6 @@
 
 import logging
 from pathlib import Path
-from typing import Dict
 
 from sqlalchemy.orm import Session
 
@@ -21,7 +20,7 @@ class FileReconciliation:
     """Handles file reconciliation tasks like recovering missing symlinks."""
 
     @staticmethod
-    def reconcile_missing_symlinks(path: MonitoredPath, db: Session) -> Dict:
+    def reconcile_missing_symlinks(path: MonitoredPath, db: Session) -> dict:
         """
         Reconcile missing symlinks for files in cold storage.
 
@@ -207,7 +206,7 @@ class FileReconciliation:
         return stats
 
     @staticmethod
-    def verify_cold_storage_tracking(path: MonitoredPath, db: Session) -> Dict:
+    def verify_cold_storage_tracking(path: MonitoredPath, db: Session) -> dict:
         """
         Verify that all files in cold storage are tracked in the database.
         This is primarily for validation - the regular scan should already handle this.

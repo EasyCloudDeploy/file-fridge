@@ -4,7 +4,7 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -27,20 +27,20 @@ class AuditTrailService:
         db: Session,
         file: FileInventory,
         transaction_type: TransactionType,
-        old_storage_type: Optional[StorageType] = None,
-        new_storage_type: Optional[StorageType] = None,
-        old_status: Optional[FileStatus] = None,
-        new_status: Optional[FileStatus] = None,
-        old_path: Optional[str] = None,
-        new_path: Optional[str] = None,
-        old_storage_location_id: Optional[int] = None,
-        new_storage_location_id: Optional[int] = None,
-        checksum_before: Optional[str] = None,
-        checksum_after: Optional[str] = None,
-        operation_metadata: Optional[Dict[str, Any]] = None,
+        old_storage_type: StorageType | None = None,
+        new_storage_type: StorageType | None = None,
+        old_status: FileStatus | None = None,
+        new_status: FileStatus | None = None,
+        old_path: str | None = None,
+        new_path: str | None = None,
+        old_storage_location_id: int | None = None,
+        new_storage_location_id: int | None = None,
+        checksum_before: str | None = None,
+        checksum_after: str | None = None,
+        operation_metadata: dict[str, Any] | None = None,
         success: bool = True,
-        error_message: Optional[str] = None,
-        initiated_by: Optional[str] = None,
+        error_message: str | None = None,
+        initiated_by: str | None = None,
     ) -> FileTransactionHistory:
         """
         Log a file transaction to the audit trail.
@@ -109,11 +109,11 @@ class AuditTrailService:
         source_path: Path,
         dest_path: Path,
         storage_location_id: int,
-        checksum_before: Optional[str] = None,
-        checksum_after: Optional[str] = None,
+        checksum_before: str | None = None,
+        checksum_after: str | None = None,
         success: bool = True,
-        error_message: Optional[str] = None,
-        initiated_by: Optional[str] = None,
+        error_message: str | None = None,
+        initiated_by: str | None = None,
     ) -> FileTransactionHistory:
         """Convenience method to log a freeze operation (hot → cold)."""
         return AuditTrailService.log_transaction(
@@ -143,11 +143,11 @@ class AuditTrailService:
         file: FileInventory,
         source_path: Path,
         dest_path: Path,
-        checksum_before: Optional[str] = None,
-        checksum_after: Optional[str] = None,
+        checksum_before: str | None = None,
+        checksum_after: str | None = None,
         success: bool = True,
-        error_message: Optional[str] = None,
-        initiated_by: Optional[str] = None,
+        error_message: str | None = None,
+        initiated_by: str | None = None,
     ) -> FileTransactionHistory:
         """Convenience method to log a thaw operation (cold → hot)."""
         return AuditTrailService.log_transaction(
@@ -175,8 +175,8 @@ class AuditTrailService:
         file: FileInventory,
         remote_url: str,
         success: bool = True,
-        error_message: Optional[str] = None,
-        initiated_by: Optional[str] = None,
+        error_message: str | None = None,
+        initiated_by: str | None = None,
     ) -> FileTransactionHistory:
         """Convenience method to log a remote migration."""
         return AuditTrailService.log_transaction(
@@ -198,8 +198,8 @@ class AuditTrailService:
         file: FileInventory,
         old_status: FileStatus,
         new_status: FileStatus,
-        reason: Optional[str] = None,
-        initiated_by: Optional[str] = None,
+        reason: str | None = None,
+        initiated_by: str | None = None,
     ) -> FileTransactionHistory:
         """Convenience method to log a status change."""
         return AuditTrailService.log_transaction(
@@ -238,7 +238,7 @@ class AuditTrailService:
 
     @staticmethod
     def get_failed_transactions(
-        db: Session, limit: int = 100, since: Optional[datetime] = None
+        db: Session, limit: int = 100, since: datetime | None = None
     ) -> list[FileTransactionHistory]:
         """
         Get failed transactions for investigation.

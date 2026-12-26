@@ -1,7 +1,7 @@
 import hashlib
 import secrets
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 
 class RemoteAuth:
@@ -16,7 +16,7 @@ class RemoteAuth:
             if cls._instance is None:
                 cls._instance = super().__new__(cls)
                 cls._instance._code = cls._instance._generate_code()
-                cls._instance._generated_at = datetime.now(timezone.utc)
+                cls._instance._generated_at = datetime.now(UTC)
             return cls._instance
 
     def _generate_code(self) -> str:
@@ -28,7 +28,7 @@ class RemoteAuth:
         """Rotate the code."""
         with self._lock:
             self._code = self._generate_code()
-            self._generated_at = datetime.now(timezone.utc)
+            self._generated_at = datetime.now(UTC)
 
     def get_code(self) -> str:
         """Get the current code."""
@@ -43,7 +43,7 @@ class RemoteAuth:
             tuple[str, int]: (code, seconds_until_expiration)
         """
         with self._lock:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             expires_at = self._generated_at + timedelta(hours=self.CODE_EXPIRY_HOURS)
             expires_in_seconds = int((expires_at - now).total_seconds())
             return self._code, max(0, expires_in_seconds)

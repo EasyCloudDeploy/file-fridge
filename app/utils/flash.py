@@ -1,11 +1,10 @@
 """Flash message utilities for session-based messaging."""
 
-from typing import Optional
 
 from starlette.requests import Request
 
 
-def get_flash(request: Request, key: str = "message") -> Optional[str]:
+def get_flash(request: Request, key: str = "message") -> str | None:
     """Get and remove a flash message from the session."""
     if "flash" not in request.session:
         request.session["flash"] = {}

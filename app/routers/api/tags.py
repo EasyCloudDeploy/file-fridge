@@ -1,7 +1,7 @@
 """API routes for tag management."""
 
 import logging
-from typing import Annotated, List
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/tags", tags=["tags"])
 
 
-@router.get("", response_model=List[TagWithCount])
+@router.get("", response_model=list[TagWithCount])
 def list_tags(db: Annotated[Session, Depends(get_db)]):
     """List all tags with file counts."""
     tags_with_counts = (
@@ -161,7 +161,7 @@ def remove_tag_from_file(file_id: int, tag_id: int, db: Annotated[Session, Depen
     db.commit()
 
 
-@router.get("/files/{file_id}/tags", response_model=List[FileTagResponse])
+@router.get("/files/{file_id}/tags", response_model=list[FileTagResponse])
 def get_file_tags(file_id: int, db: Annotated[Session, Depends(get_db)]):
     """Get all tags for a file."""
     file_inv = db.query(FileInventory).filter(FileInventory.id == file_id).first()

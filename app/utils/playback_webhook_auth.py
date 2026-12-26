@@ -8,17 +8,17 @@ import logging
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.database import get_db
 from app.models import User
 from app.security import PermissionChecker, verify_token
+from app.services.instance_config_service import instance_config_service
 
 logger = logging.getLogger(__name__)
 
 
-def _reject_invalid_credential() -> None:
-    if settings.playback_webhook_token:
-        hmac.compare_digest("", settings.playback_webhook_token)
+def _reject_invalid_credential(expected_token: str | None) -> None:
+    if expected_token:
+        hmac.compare_digest("", expected_token)
     logger.warning("Playback webhook rejected: invalid credentials")
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -54,8 +54,7 @@ def _validate_credential_format(credential: str) -> None:
         )
 
 
-def _dedicated_token_matches(provided: str) -> bool:
-    expected = settings.playback_webhook_token
+def _dedicated_token_matches(provided: str, expected: str | None) -> bool:
     if not expected:
         return False
     try:
@@ -64,10 +63,10 @@ def _dedicated_token_matches(provided: str) -> bool:
         return False
 
 
-def _authorize_jwt_user(db: Session, credential: str) -> None:
+def _authorize_jwt_user(db: Session, credential: str, expected_token: str | None) -> None:
     payload = verify_token(credential)
     if payload is None:
-        _reject_invalid_credential()
+        _reject_invalid_credential(expected_token)
 
     username: str | None = payload.get("sub")
     if not username:
@@ -119,7 +118,8 @@ def require_playback_webhook_auth(
 
     _validate_credential_format(credential)
 
-    if _dedicated_token_matches(credential):
+    expected_token = instance_config_service.get_playback_webhook_token(db)
+    if _dedicated_token_matches(credential, expected_token):
         return
 
-    _authorize_jwt_user(db, credential)
+    _authorize_jwt_user(db, credential, expected_token)

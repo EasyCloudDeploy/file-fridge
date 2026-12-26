@@ -1,7 +1,7 @@
 """Local filesystem cold storage backend."""
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional, Tuple
 
 from app.models import ColdStorageLocation, OperationType
 from app.services.checksum_verifier import checksum_verifier
@@ -21,7 +21,7 @@ class LocalColdStorageBackend(ColdStorageBackend):
             supports_local_path_stats=True,
         )
 
-    def validate_location(self, location: ColdStorageLocation) -> Tuple[bool, Optional[str]]:
+    def validate_location(self, location: ColdStorageLocation) -> tuple[bool, str | None]:
         root = Path(location.path)
         if not root.exists():
             return False, f"Path not found: {location.path}"
@@ -38,8 +38,8 @@ class LocalColdStorageBackend(ColdStorageBackend):
         relative_path: Path,
         location: ColdStorageLocation,
         operation_mode: OperationType,
-        progress_callback: Optional[Callable[[int], None]] = None,
-    ) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
+        progress_callback: Callable[[int], None] | None = None,
+    ) -> tuple[bool, str | None, str | None, str | None]:
         destination = Path(location.path) / relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
@@ -61,7 +61,7 @@ class LocalColdStorageBackend(ColdStorageBackend):
         destination_path: Path,
         location: ColdStorageLocation,
         operation_mode: OperationType,
-    ) -> Tuple[bool, Optional[str]]:
+    ) -> tuple[bool, str | None]:
         source = Path(storage_reference)
         if not source.exists():
             return False, f"File not found in cold storage: {storage_reference}"
@@ -105,7 +105,7 @@ class LocalColdStorageBackend(ColdStorageBackend):
 
     def delete(
         self, storage_reference: str, location: ColdStorageLocation
-    ) -> Tuple[bool, Optional[str]]:
+    ) -> tuple[bool, str | None]:
         ref = Path(storage_reference)
         try:
             if ref.exists():

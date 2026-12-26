@@ -1,6 +1,6 @@
 """API routes for file cleanup."""
 
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api/v1/cleanup", tags=["cleanup"])
 
 @router.post("")
 def cleanup_missing_files(
-    db: Annotated[Session, Depends(get_db)], path_id: Optional[int] = Query(None)
+    db: Annotated[Session, Depends(get_db)], path_id: int | None = Query(None)
 ):
     """Clean up FileRecord entries for files that no longer exist."""
     return FileCleanup.cleanup_missing_files(db, path_id=path_id)
@@ -21,14 +21,14 @@ def cleanup_missing_files(
 
 @router.post("/duplicates")
 def cleanup_duplicates(
-    db: Annotated[Session, Depends(get_db)], path_id: Optional[int] = Query(None)
+    db: Annotated[Session, Depends(get_db)], path_id: int | None = Query(None)
 ):
     """Clean up duplicate FileRecord entries."""
     return FileCleanup.cleanup_duplicates(db, path_id=path_id)
 
 
 @router.post("/symlinks")
-def cleanup_symlinks(db: Annotated[Session, Depends(get_db)], path_id: Optional[int] = Query(None)):
+def cleanup_symlinks(db: Annotated[Session, Depends(get_db)], path_id: int | None = Query(None)):
     """
     Clean up symlink entries from FileInventory.
 

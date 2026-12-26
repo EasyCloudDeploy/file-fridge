@@ -1,7 +1,7 @@
 """API routes for statistics."""
 
-from datetime import datetime, timedelta, timezone
-from typing import Annotated, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func
@@ -60,12 +60,12 @@ def get_statistics(db: Annotated[Session, Depends(get_db)]):
 
 
 @router.get("/detailed", response_model=DetailedStatistics)
-def get_detailed_statistics(db: Annotated[Session, Depends(get_db)], days: Optional[int] = None):
+def get_detailed_statistics(db: Annotated[Session, Depends(get_db)], days: int | None = None):
     """Get comprehensive statistics with detailed metrics and trends."""
     if days is None:
         days = settings.stats_retention_days
 
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     cutoff_24h = now - timedelta(hours=24)
     cutoff_7d = now - timedelta(days=7)
     cutoff_period = now - timedelta(days=days)
@@ -278,7 +278,7 @@ def get_aggregated_stats(
     db: Annotated[Session, Depends(get_db)], period: str = "daily", days: int = 30
 ):
     """Get time-based aggregated statistics."""
-    end_date = datetime.now(tz=timezone.utc)
+    end_date = datetime.now(tz=UTC)
     start_date = end_date - timedelta(days=days)
 
     # Group by time period
