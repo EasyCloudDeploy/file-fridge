@@ -5,7 +5,6 @@ import contextlib
 import logging
 import os
 import shutil
-import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -173,20 +172,11 @@ def _move(
     destination: Path,
     progress_callback: Callable[[int], None] | None = None,
     deferred_unlinks: list[Path] | None = None,
-    *,
-    require_regular_file_source: bool = False,
 ) -> tuple[bool, str | None]:
     """Move file (atomic if same filesystem, otherwise copy+delete)."""
     try:
         logger.debug("Attempting move operation: %s -> %s", source, destination)
-        if require_regular_file_source:
-            try:
-                st = os.lstat(source)
-            except OSError as exc:
-                return False, f"Cannot stat source file: {exc}"
-            if not stat.S_ISREG(st.st_mode):
-                return False, "Source is not a regular file"
-        elif source.is_symlink():
+        if source.is_symlink():
             return _move_symlink(source, destination, progress_callback, deferred_unlinks)
 
         # Try atomic rename first (same filesystem)

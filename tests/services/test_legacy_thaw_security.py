@@ -159,3 +159,30 @@ def test_thaw_single_file_rejects_existing_hot_regular_file(
     assert result.get("skipped") is True
     assert hot_target.read_text() == "keep-hot"
     assert cold_file.read_bytes() == b"cold-content"
+
+
+@pytest.mark.unit
+def test_thaw_single_file_rejects_checksum_mismatch(
+    monitored_path, file_inventory, db_session, mocker
+):
+    hot_root = Path(monitored_path.source_path)
+    cold_root = Path(monitored_path.storage_locations[0].path)
+
+    cold_file = cold_root / "verify.mkv"
+    cold_file.write_bytes(b"payload")
+    hot_target = hot_root / "verify.mkv"
+
+    file_inventory(str(cold_file), StorageType.COLD, FileStatus.ACTIVE)
+
+    checksum_calls = iter(["aaa-before", "bbb-after"])
+    mocker.patch(
+        "app.services.file_workflow_service.checksum_verifier.calculate_checksum",
+        side_effect=lambda _p: next(checksum_calls),
+    )
+
+    service = FileWorkflowService()
+    result = _run_legacy_thaw(service, db_session, hot_target, cold_file, monitored_path)
+
+    assert result["success"] is False
+    assert "Checksum" in (result.get("error") or "")
+    assert not hot_target.exists()

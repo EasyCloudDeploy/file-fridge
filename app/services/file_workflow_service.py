@@ -889,13 +889,28 @@ class FileWorkflowService:
                         source=local_cold_path,
                         destination=hot_path,
                         hot_root=Path(path.source_path),
+                        cold_root=Path(thaw_location.path),
                         progress_callback=progress_callback,
                     )
-                    checksum_after = (
-                        checksum_verifier.calculate_checksum(hot_path)
-                        if checksum_before
-                        else checksum_before
-                    )
+                    checksum_after = checksum_verifier.calculate_checksum(hot_path)
+                    if checksum_before and checksum_after and checksum_after != checksum_before:
+                        logger.error(
+                            "Checksum mismatch after legacy thaw: %s... != %s...",
+                            checksum_before[:16],
+                            checksum_after[:16],
+                        )
+                        with suppress(OSError):
+                            if hot_path.exists():
+                                hot_path.unlink()
+                        result["error"] = "Checksum verification failed after thaw"
+                        scan_progress_manager.complete_file_operation(
+                            path_id,
+                            operation_id,
+                            "move_to_hot",
+                            success=False,
+                            error=result["error"],
+                        )
+                        return result
 
                     storage_location_id = (
                         inventory_entry.cold_storage_location_id if inventory_entry else None

@@ -6,16 +6,17 @@ import contextlib
 import errno
 import logging
 import os
+import platform
 import stat
 from collections.abc import Callable
 from pathlib import Path
-
-from app.utils.noatime_io import open_readonly_noatime
 
 logger = logging.getLogger(__name__)
 
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NOATIME = getattr(os, "O_NOATIME", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 
 class SafeThawMoveError(Exception):
@@ -49,6 +50,39 @@ def _open_directory_nofollow(path: Path) -> int:
     return os.open(path, flags)
 
 
+def ensure_source_parent_under_root(cold_root: Path, source_file: Path) -> tuple[int, str]:
+    """
+    Open the cold source parent directory under cold_root without following symlinks.
+
+    Returns (parent_dir_fd, source_basename).
+    """
+    root_resolved = cold_root.resolve()
+    try:
+        rel = source_file.relative_to(cold_root)
+    except ValueError as exc:
+        msg = "Source escapes monitored cold root"
+        raise SafeThawMoveError(msg) from exc
+    if ".." in rel.parts:
+        msg = "Source escapes monitored cold root"
+        raise SafeThawMoveError(msg)
+
+    source_name = rel.name
+    dir_fd = _open_directory_nofollow(root_resolved)
+    try:
+        for part in rel.parent.parts:
+            try:
+                next_fd = os.open(part, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dir_fd)
+            except OSError as exc:
+                msg = f"Unsafe cold parent component {part!r}: {exc}"
+                raise SafeThawMoveError(msg) from exc
+            os.close(dir_fd)
+            dir_fd = next_fd
+        return dir_fd, source_name
+    except Exception:
+        os.close(dir_fd)
+        raise
+
+
 def ensure_destination_parents_under_root(hot_root: Path, dest_file: Path) -> int:
     """
     Ensure parent directories of dest_file exist under hot_root without following symlinks.
@@ -59,9 +93,11 @@ def ensure_destination_parents_under_root(hot_root: Path, dest_file: Path) -> in
     try:
         rel = dest_file.relative_to(hot_root)
     except ValueError as exc:
-        raise SafeThawMoveError("Destination escapes monitored hot root") from exc
+        msg = "Destination escapes monitored hot root"
+        raise SafeThawMoveError(msg) from exc
     if ".." in rel.parts:
-        raise SafeThawMoveError("Destination escapes monitored hot root")
+        msg = "Destination escapes monitored hot root"
+        raise SafeThawMoveError(msg)
 
     dir_fd = _open_directory_nofollow(root_resolved)
     try:
@@ -72,13 +108,26 @@ def ensure_destination_parents_under_root(hot_root: Path, dest_file: Path) -> in
                 os.mkdir(part, mode=0o755, dir_fd=dir_fd)
                 next_fd = os.open(part, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW, dir_fd=dir_fd)
             except OSError as exc:
-                raise SafeThawMoveError(f"Unsafe parent component {part!r}: {exc}") from exc
+                msg = f"Unsafe parent component {part!r}: {exc}"
+                raise SafeThawMoveError(msg) from exc
             os.close(dir_fd)
             dir_fd = next_fd
         return dir_fd
     except Exception:
         os.close(dir_fd)
         raise
+
+
+def _require_regular_file(dir_fd: int, name: str) -> os.stat_result:
+    try:
+        st = os.lstat(name, dir_fd=dir_fd)
+    except OSError as exc:
+        msg = f"Cannot stat cold source: {exc}"
+        raise SafeThawMoveError(msg) from exc
+    if not stat.S_ISREG(st.st_mode):
+        msg = "Cold source is not a regular file"
+        raise SafeThawMoveError(msg)
+    return st
 
 
 def _remove_symlink_at_destination(parent_fd: int, name: str) -> None:
@@ -90,44 +139,97 @@ def _remove_symlink_at_destination(parent_fd: int, name: str) -> None:
         os.unlink(name, dir_fd=parent_fd)
 
 
+def _open_cold_source_fd(src_parent_fd: int, source_name: str) -> tuple[int, os.stat_result]:
+    """Open the cold file relative to its pinned parent without following symlinks."""
+    noatime = platform.system() == "Linux" and _O_NOATIME
+    flag_sets: list[int] = []
+    base = os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK
+    if noatime:
+        flag_sets.append(base | _O_NOATIME)
+    flag_sets.append(base)
+
+    last_exc: OSError | None = None
+    for flags in flag_sets:
+        try:
+            fd = os.open(source_name, flags, dir_fd=src_parent_fd)
+            try:
+                st = os.fstat(fd)
+            except OSError as exc:
+                os.close(fd)
+                raise SafeThawMoveError(f"Cannot stat opened source: {exc}") from exc
+            if not stat.S_ISREG(st.st_mode):
+                os.close(fd)
+                msg = "Cold source is not a regular file"
+                raise SafeThawMoveError(msg)
+            return fd, st
+        except OSError as exc:
+            last_exc = exc
+            if flags & _O_NOATIME and exc.errno in (errno.EPERM, errno.EINVAL, errno.ENOSYS):
+                continue
+            msg = f"Cannot open cold source safely: {exc}"
+            raise SafeThawMoveError(msg) from exc
+
+    assert last_exc is not None
+    msg = f"Cannot open cold source safely: {last_exc}"
+    raise SafeThawMoveError(msg) from last_exc
+
+
 def _copy_regular_file_to_new_destination(
-    source: Path,
-    parent_fd: int,
-    name: str,
+    src_parent_fd: int,
+    source_name: str,
+    dst_parent_fd: int,
+    dest_name: str,
     progress_callback: Callable[[int], None] | None,
 ) -> None:
+    src_fd, src_st = _open_cold_source_fd(src_parent_fd, source_name)
     dest_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if _O_NOFOLLOW:
         dest_flags |= _O_NOFOLLOW
-    dest_fd = os.open(name, dest_flags, mode=0o644, dir_fd=parent_fd)
+    dest_mode = stat.S_IMODE(src_st.st_mode)
+    dest_fd = os.open(dest_name, dest_flags, mode=dest_mode, dir_fd=dst_parent_fd)
     bytes_transferred = 0
     try:
-        with open_readonly_noatime(source) as src:
-            while True:
-                chunk = src.read(64 * 1024)
-                if not chunk:
-                    break
-                os.write(dest_fd, chunk)
-                bytes_transferred += len(chunk)
-                if progress_callback and bytes_transferred % (1024 * 1024) < len(chunk):
-                    progress_callback(bytes_transferred)
+        while True:
+            chunk = os.read(src_fd, 64 * 1024)
+            if not chunk:
+                break
+            os.write(dest_fd, chunk)
+            bytes_transferred += len(chunk)
+            if progress_callback and bytes_transferred % (1024 * 1024) < len(chunk):
+                progress_callback(bytes_transferred)
         os.fsync(dest_fd)
-        stat_info = os.lstat(source)
-        os.utime(name, ns=(stat_info.st_atime_ns, stat_info.st_mtime_ns), dir_fd=parent_fd)
+        os.utime(
+            dest_name,
+            ns=(src_st.st_atime_ns, src_st.st_mtime_ns),
+            dir_fd=dst_parent_fd,
+        )
     except Exception:
         with contextlib.suppress(OSError):
-            os.unlink(name, dir_fd=parent_fd)
+            os.unlink(dest_name, dir_fd=dst_parent_fd)
         raise
     finally:
+        os.close(src_fd)
         os.close(dest_fd)
     if progress_callback:
         progress_callback(bytes_transferred)
+    os.unlink(source_name, dir_fd=src_parent_fd)
 
 
-def _try_link_move(source: Path, dest: Path) -> bool:
+def _try_link_move(
+    src_parent_fd: int,
+    source_name: str,
+    dst_parent_fd: int,
+    dest_name: str,
+) -> bool:
     try:
-        os.link(source, dest)
-        os.unlink(source)
+        os.link(
+            source_name,
+            dest_name,
+            src_dir_fd=src_parent_fd,
+            dst_dir_fd=dst_parent_fd,
+            follow_symlinks=False,
+        )
+        os.unlink(source_name, dir_fd=src_parent_fd)
         return True
     except OSError as exc:
         if exc.errno in (errno.EXDEV, errno.EPERM):
@@ -139,6 +241,7 @@ def move_regular_file_to_hot_noclobber(
     source: Path,
     destination: Path,
     hot_root: Path,
+    cold_root: Path,
     progress_callback: Callable[[int], None] | None = None,
 ) -> None:
     """
@@ -146,29 +249,41 @@ def move_regular_file_to_hot_noclobber(
     existing regular-file destination.
     """
     if not is_regular_file_nofollow(source):
-        raise SafeThawMoveError("Cold source is not a regular file")
+        msg = "Cold source is not a regular file"
+        raise SafeThawMoveError(msg)
 
     if not hot_destination_available_for_thaw(destination):
-        raise SafeThawMoveError("Hot destination already occupied")
+        msg = "Hot destination already occupied"
+        raise SafeThawMoveError(msg)
 
-    parent_fd = ensure_destination_parents_under_root(hot_root, destination)
+    src_parent_fd, source_name = ensure_source_parent_under_root(cold_root, source)
+    dst_parent_fd = ensure_destination_parents_under_root(hot_root, destination)
     dest_name = destination.name
     try:
-        _remove_symlink_at_destination(parent_fd, dest_name)
+        _require_regular_file(src_parent_fd, source_name)
+        _remove_symlink_at_destination(dst_parent_fd, dest_name)
 
         try:
-            os.lstat(dest_name, dir_fd=parent_fd)
+            os.lstat(dest_name, dir_fd=dst_parent_fd)
         except FileNotFoundError:
             pass
         except OSError as exc:
-            raise SafeThawMoveError(f"Cannot create destination: {exc}") from exc
+            msg = f"Cannot create destination: {exc}"
+            raise SafeThawMoveError(msg) from exc
         else:
-            raise SafeThawMoveError("Hot destination already exists")
+            msg = "Hot destination already exists"
+            raise SafeThawMoveError(msg)
 
-        if _try_link_move(source, destination):
+        if _try_link_move(src_parent_fd, source_name, dst_parent_fd, dest_name):
             return
 
-        _copy_regular_file_to_new_destination(source, parent_fd, dest_name, progress_callback)
-        os.unlink(source)
+        _copy_regular_file_to_new_destination(
+            src_parent_fd,
+            source_name,
+            dst_parent_fd,
+            dest_name,
+            progress_callback,
+        )
     finally:
-        os.close(parent_fd)
+        os.close(src_parent_fd)
+        os.close(dst_parent_fd)
