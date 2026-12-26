@@ -2,14 +2,13 @@
 
 import asyncio
 import logging
-from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from functools import wraps
 from html import escape as html_escape
 from threading import Lock
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional
 
 import aiosmtplib
 import httpx
@@ -77,7 +76,7 @@ class RateLimiter:
 
     def __init__(self, cooldown_minutes: int = 240):
         self.cooldown = timedelta(minutes=cooldown_minutes)
-        self.last_notification: dict[str, datetime] = {}
+        self.last_notification: Dict[str, datetime] = {}
         self.lock = Lock()
 
     def should_notify(self, notifier_id: int, event_type: NotificationEventType) -> bool:
@@ -134,7 +133,7 @@ class NotificationService:
         db: Session,
         event_type: NotificationEventType,
         event_data: EventData,
-        background_tasks: BackgroundTasks | None = None,
+        background_tasks: Optional[BackgroundTasks] = None,
     ):
         """
         Dispatch a structured notification event to all subscribed notifiers.
@@ -318,8 +317,8 @@ class NotificationService:
         db: Session,
         level: str,
         message: str,
-        metadata: dict[str, Any] | None = None,
-        background_tasks: BackgroundTasks | None = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        background_tasks: Optional[BackgroundTasks] = None,
     ) -> Notification:
         """Create a notification and dispatch it to all enabled notifiers."""
         # Validate level
@@ -357,7 +356,7 @@ class NotificationService:
 
     def _get_notifiers_for_event(
         self, db: Session, event_type: NotificationEventType
-    ) -> list[Notifier]:
+    ) -> List[Notifier]:
         """
         Get all enabled notifiers subscribed to this event type.
 
@@ -386,8 +385,8 @@ class NotificationService:
         self,
         db: Session,
         notification: Notification,
-        notifiers: list[Notifier],
-        metadata: dict[str, Any] | None = None,
+        notifiers: List[Notifier],
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Dispatch a notification to multiple notifiers."""
         logger.info(f"Dispatching notification #{notification.id} to {len(notifiers)} notifier(s)")
@@ -400,7 +399,7 @@ class NotificationService:
         db: Session,
         notification: Notification,
         notifier: Notifier,
-        metadata: dict[str, Any] | None = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Dispatch a notification to a single notifier."""
         logger.info(
@@ -488,8 +487,8 @@ class NotificationService:
         address: str,
         level: str,
         message: str,
-        metadata: dict[str, Any] | None = None,
-        smtp_config: dict[str, Any] | None = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        smtp_config: Optional[Dict[str, Any]] = None,
     ) -> tuple:
         """Send an email notification."""
         if not smtp_config:
@@ -535,7 +534,7 @@ class NotificationService:
 
     @async_retry(max_retries=3, delay_seconds=1.0)
     async def _send_webhook(
-        self, url: str, level: str, message: str, metadata: dict[str, Any] | None = None
+        self, url: str, level: str, message: str, metadata: Optional[Dict[str, Any]] = None
     ) -> tuple:
         """Send a webhook notification."""
         # Include multiple common field names for compatibility with different providers:
@@ -594,7 +593,7 @@ class NotificationService:
         test_metadata = {
             "notifier_name": notifier.name,
             "notifier_type": notifier.type.value,
-            "test_timestamp": datetime.now(tz=UTC).isoformat(),
+            "test_timestamp": datetime.now(tz=timezone.utc).isoformat(),
         }
 
         try:
@@ -642,7 +641,7 @@ class NotificationService:
 
     @staticmethod
     def _format_text_message(
-        level: str, message: str, metadata: dict[str, Any] | None = None
+        level: str, message: str, metadata: Optional[Dict[str, Any]] = None
     ) -> str:
         """Format a notification message as plain text."""
         formatted = f"[{level.upper()}] {message}"
@@ -654,7 +653,7 @@ class NotificationService:
 
     @staticmethod
     def _format_html_message(
-        level: str, message: str, metadata: dict[str, Any] | None = None
+        level: str, message: str, metadata: Optional[Dict[str, Any]] = None
     ) -> str:
         """Format a notification message as HTML."""
         color_map = {"INFO": "#2196F3", "WARNING": "#FF9800", "ERROR": "#F44336"}

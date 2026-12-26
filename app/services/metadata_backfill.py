@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from typing import Dict
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -18,7 +19,7 @@ class MetadataBackfillService:
     def __init__(self, db: Session):
         self.db = db
 
-    def backfill_all(self, batch_size: int = 100, compute_checksum: bool = True) -> dict[str, int]:
+    def backfill_all(self, batch_size: int = 100, compute_checksum: bool = True) -> Dict[str, int]:
         """
         Backfill metadata for all files missing extension, MIME type, or checksum.
 
@@ -158,7 +159,7 @@ class MetadataBackfillService:
 
     def backfill_path(
         self, path_id: int, batch_size: int = 100, compute_checksum: bool = True
-    ) -> dict[str, int]:
+    ) -> Dict[str, int]:
         """
         Backfill metadata for files in a specific monitored path.
 

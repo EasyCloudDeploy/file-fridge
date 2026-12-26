@@ -1,7 +1,7 @@
 """API endpoints for notifier management."""
 
 import logging
-from typing import Annotated
+from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import EmailStr, HttpUrl, TypeAdapter
@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api/v1/notifiers", tags=["notifiers"])
 
 
 def _validate_notifier_config(
-    notifier_id: int | None, address: str, notifier_type: NotifierType
+    notifier_id: Optional[int], address: str, notifier_type: NotifierType
 ) -> None:
     """
     Validate notifier configuration to prevent security issues.
@@ -69,7 +69,7 @@ def _validate_notifier_config(
             ) from e
 
 
-@router.get("", response_model=list[Notifier])
+@router.get("", response_model=List[Notifier])
 def list_notifiers(db: Annotated[Session, Depends(get_db)], skip: int = 0, limit: int = 100):
     """
     List all configured notifiers.

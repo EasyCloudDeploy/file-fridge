@@ -2,6 +2,7 @@
 
 import random
 from enum import Enum
+from typing import Optional
 
 import httpx
 
@@ -28,7 +29,7 @@ class TransferRetryStrategy:
         self.max_delay = max_delay_seconds
 
     def should_retry(
-        self, attempt: int, error: Exception | None = None
+        self, attempt: int, error: Optional[Exception] = None
     ) -> tuple[bool, float, str]:
         """
         Determine if operation should retry and calculate delay.
@@ -65,7 +66,7 @@ class TransferRetryStrategy:
         )
 
     @staticmethod
-    def classify_error(error: Exception | None) -> TransferErrorType:
+    def classify_error(error: Optional[Exception]) -> TransferErrorType:
         """
         Classify an error as transient or permanent.
 

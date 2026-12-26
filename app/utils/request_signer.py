@@ -3,9 +3,10 @@
 import hashlib
 import hmac
 import time
+from typing import Tuple
 
 
-def sign_request(shared_secret: str, data: str) -> tuple[str, int]:
+def sign_request(shared_secret: str, data: str) -> Tuple[str, int]:
     """
     Sign a request with timestamp for replay protection.
 

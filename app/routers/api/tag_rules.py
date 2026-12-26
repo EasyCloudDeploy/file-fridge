@@ -1,6 +1,6 @@
 """API routes for tag rule management."""
 
-from typing import Annotated
+from typing import Annotated, List
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -14,7 +14,7 @@ from app.schemas import TagRuleCreate, TagRuleUpdate
 router = APIRouter(prefix="/api/v1/tag-rules", tags=["tag-rules"])
 
 
-@router.get("", response_model=list[TagRuleSchema])
+@router.get("", response_model=List[TagRuleSchema])
 def list_tag_rules(db: Annotated[Session, Depends(get_db)]):
     """List all tag rules."""
     return (

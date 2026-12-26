@@ -1,5 +1,5 @@
 import hashlib
-from typing import Annotated, Any
+from typing import Annotated, Any, List
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,7 +13,7 @@ from app.schemas import ServerEncryptionKeyResponse
 router = APIRouter(prefix="/api/v1/encryption", tags=["Encryption"])
 
 
-@router.get("/keys", response_model=list[ServerEncryptionKeyResponse])
+@router.get("/keys", response_model=List[ServerEncryptionKeyResponse])
 def list_keys(
     db: Annotated[Session, Depends(get_db)], current_user: Annotated[Any, Depends(get_current_user)]
 ):

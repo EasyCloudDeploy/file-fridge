@@ -5,13 +5,14 @@ from __future__ import annotations
 import platform
 import plistlib
 import subprocess
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, Optional
 
 from app.models import ColdStorageBackendType, ColdStorageLocation
 
 
-def _diskutil_info(path: Path) -> dict:
+def _diskutil_info(path: Path) -> Dict:
     """Return diskutil plist info for a path on macOS, or empty dict if unavailable."""
     if platform.system() != "Darwin":
         return {}
@@ -27,7 +28,7 @@ def _diskutil_info(path: Path) -> dict:
         return {}
 
 
-def detect_local_drive_identity(path: Path) -> dict[str, str | None]:
+def detect_local_drive_identity(path: Path) -> Dict[str, Optional[str]]:
     """
     Detect local drive identity from path metadata.
 
@@ -38,7 +39,7 @@ def detect_local_drive_identity(path: Path) -> dict[str, str | None]:
     - is_removable: whether the volume appears removable
     - is_connected: whether path currently resolves
     """
-    info: dict[str, str | None] = {
+    info: Dict[str, Optional[str]] = {
         "identifier": None,
         "label": None,
         "mount_path": None,
@@ -80,7 +81,7 @@ def detect_local_drive_identity(path: Path) -> dict[str, str | None]:
 
 
 def update_local_drive_identity_fields(
-    location: ColdStorageLocation, now: datetime | None = None
+    location: ColdStorageLocation, now: Optional[datetime] = None
 ) -> None:
     """Refresh local-drive identity/status fields in-place for a location."""
     if location.backend_type != ColdStorageBackendType.LOCAL:
@@ -105,4 +106,4 @@ def update_local_drive_identity_fields(
         if detected.get("mount_path"):
             location.local_drive_mount_path = str(detected["mount_path"])
         location.local_drive_is_removable = bool(detected.get("is_removable"))
-        location.local_drive_last_seen_at = now or datetime.now(tz=UTC)
+        location.local_drive_last_seen_at = now or datetime.now(tz=timezone.utc)

@@ -4,7 +4,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/paths", tags=["paths"])
 
 
-def validate_path_access(path: str, path_id: int | None = None) -> tuple[bool, str]:
+def validate_path_access(path: str, path_id: Optional[int] = None) -> Tuple[bool, str]:
     """
     Validate that a path exists, is a directory, and has read/write/execute permissions.
 
@@ -113,7 +113,7 @@ def validate_path_configuration(path: MonitoredPath, db: Session) -> None:
         db.commit()
 
 
-@router.get("", response_model=list[schemas.MonitoredPathSummary])
+@router.get("", response_model=List[schemas.MonitoredPathSummary])
 def list_paths(skip: int = 0, limit: int = 100, db: Annotated[Session, Depends(get_db)] = None):
     """List all monitored paths with a summary of their contents."""
     file_count_subquery = (
@@ -147,10 +147,10 @@ def list_paths(skip: int = 0, limit: int = 100, db: Annotated[Session, Depends(g
 
 
 def _identify_unique_volumes(
-    paths: list[MonitoredPath],
-) -> dict[int | str, str | list[str] | list[tuple[str, str]]]:
+    paths: List[MonitoredPath],
+) -> Dict[Union[int, str], Union[str, List[str], List[Tuple[str, str]]]]:
     """Identify unique storage volumes from a list of monitored paths."""
-    unique_volumes: dict[int | str, Any] = {}
+    unique_volumes: Dict[Union[int, str], Any] = {}
     for path in paths:
         path_str = path.source_path
         try:
@@ -182,7 +182,7 @@ def _identify_unique_volumes(
     return unique_volumes
 
 
-@router.get("/stats", response_model=list[schemas.StorageStats])
+@router.get("/stats", response_model=List[schemas.StorageStats])
 def get_hot_storage_stats(db: Annotated[Session, Depends(get_db)] = None):
     """Get storage statistics for all monitored paths (hot storage)."""
     paths = db.query(MonitoredPath).all()

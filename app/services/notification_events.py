@@ -1,7 +1,7 @@
 """Defines the structured events for the notification system."""
 
 from enum import Enum
-from typing import Any, Union
+from typing import Any, Dict, Optional, Union
 
 from pydantic import BaseModel
 
@@ -50,7 +50,7 @@ class ScanCompletedData(BaseModel):
     scan_duration_seconds: float
     errors: int = 0
     cold_storages_updated: list[str] = []
-    hot_storage: StorageLocationStats | None = None
+    hot_storage: Optional[StorageLocationStats] = None
     cold_storages: list[StorageLocationStats] = []
 
 
@@ -60,7 +60,7 @@ class ScanErrorData(BaseModel):
     path_id: int
     path_name: str
     error_message: str
-    error_details: str | None = None
+    error_details: Optional[str] = None
 
 
 class PathCreatedData(BaseModel):
@@ -70,7 +70,7 @@ class PathCreatedData(BaseModel):
     path_name: str
     source_path: str
     operation_type: str
-    created_by: str | None = None
+    created_by: Optional[str] = None
 
 
 class PathUpdatedData(BaseModel):
@@ -78,8 +78,8 @@ class PathUpdatedData(BaseModel):
 
     path_id: int
     path_name: str
-    changes: dict[str, Any]  # Field name → new value
-    updated_by: str | None = None
+    changes: Dict[str, Any]  # Field name → new value
+    updated_by: Optional[str] = None
 
 
 class PathDeletedData(BaseModel):
@@ -88,7 +88,7 @@ class PathDeletedData(BaseModel):
     path_id: int
     path_name: str
     source_path: str
-    deleted_by: str | None = None
+    deleted_by: Optional[str] = None
 
 
 class StoragePermissionErrorData(BaseModel):

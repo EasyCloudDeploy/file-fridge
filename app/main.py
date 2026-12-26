@@ -38,6 +38,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import settings
+from app.utils.sanitization import redact_sensitive_url
 from app.database import SessionLocal, has_schema_objects, init_db
 from app.database_migrations import run_startup_migrations
 from app.frontend_assets import configure_templates
@@ -66,7 +67,6 @@ from app.security import PermissionChecker
 from app.services.file_cleanup import FileCleanup
 from app.services.p2p_service import p2p_service
 from app.services.scheduler import scheduler_service
-from app.utils.sanitization import redact_sensitive_url
 
 # Apply filter to uvicorn access logger
 # TODO: Implement RemoteReceiveFilter to reduce log noise from /receive endpoint

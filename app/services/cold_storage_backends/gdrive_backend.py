@@ -5,10 +5,9 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 import httpx
@@ -31,7 +30,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
 
     # In-memory access-token cache: {(location_id, refresh_token): (access_token, expires_at)}
     # Keyed on refresh_token so a rotated token invalidates the cache automatically.
-    _token_cache: dict[tuple[int, str], tuple[str, float]] = {}
+    _token_cache: Dict[Tuple[int, str], Tuple[str, float]] = {}
     _token_cache_lock = threading.Lock()
 
     def backend_name(self) -> str:
@@ -45,7 +44,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
             supports_local_path_stats=False,
         )
 
-    def _get_config(self, location: ColdStorageLocation) -> dict[str, Any]:
+    def _get_config(self, location: ColdStorageLocation) -> Dict[str, Any]:
         return location.get_backend_config() or {}
 
     def _get_access_token(self, location: ColdStorageLocation) -> str:
@@ -96,7 +95,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
 
         return access_token
 
-    def _auth_headers(self, location: ColdStorageLocation) -> dict[str, str]:
+    def _auth_headers(self, location: ColdStorageLocation) -> Dict[str, str]:
         return {"Authorization": f"Bearer {self._get_access_token(location)}"}
 
     def _location_scope_prefix(self, location: ColdStorageLocation) -> str:
@@ -104,11 +103,11 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
             return location.path.removeprefix("gdrive://")
         return location.path
 
-    def _folder_id(self, location: ColdStorageLocation) -> str | None:
+    def _folder_id(self, location: ColdStorageLocation) -> Optional[str]:
         folder_id = (self._get_config(location).get("folder_id") or "").strip()
         return folder_id or None
 
-    def _resolve_folder_by_id(self, folder_id: str, headers: dict[str, str]) -> str | None:
+    def _resolve_folder_by_id(self, folder_id: str, headers: Dict[str, str]) -> Optional[str]:
         response = httpx.get(
             f"{self._API_BASE}/files/{quote(folder_id)}",
             params={"fields": "id,mimeType", "supportsAllDrives": "true"},
@@ -123,7 +122,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
             return None
         return payload.get("id")
 
-    def _resolve_folder_by_name(self, folder_name: str, headers: dict[str, str]) -> str | None:
+    def _resolve_folder_by_name(self, folder_name: str, headers: Dict[str, str]) -> Optional[str]:
         escaped_folder_name = folder_name.replace("'", "\\'")
         response = httpx.get(
             f"{self._API_BASE}/files",
@@ -148,7 +147,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
             return None
         return files[0].get("id")
 
-    def _create_folder(self, folder_name: str, headers: dict[str, str]) -> str:
+    def _create_folder(self, folder_name: str, headers: Dict[str, str]) -> str:
         response = httpx.post(
             f"{self._API_BASE}/files",
             params={"fields": "id", "supportsAllDrives": "true"},
@@ -165,7 +164,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
             raise RuntimeError("Google Drive folder creation returned no folder id")
         return folder_id
 
-    def _ensure_folder_id(self, location: ColdStorageLocation) -> str | None:
+    def _ensure_folder_id(self, location: ColdStorageLocation) -> Optional[str]:
         folder_value = self._folder_id(location)
         if not folder_value:
             return None
@@ -196,8 +195,8 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
         return file_id
 
     def _build_multipart_body(
-        self, metadata: dict[str, Any], source_path: Path, boundary: str
-    ) -> tuple[bytes, str]:
+        self, metadata: Dict[str, Any], source_path: Path, boundary: str
+    ) -> Tuple[bytes, str]:
         """Build a multipart/related body. Only call for files ≤ _MULTIPART_SIZE_LIMIT."""
         metadata_part = json.dumps(metadata, separators=(",", ":")).encode("utf-8")
         file_bytes = source_path.read_bytes()
@@ -222,10 +221,10 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
 
     def _resumable_upload(
         self,
-        metadata: dict[str, Any],
+        metadata: Dict[str, Any],
         source_path: Path,
-        headers: dict[str, str],
-        progress_callback: Callable[[int], None] | None = None,
+        headers: Dict[str, str],
+        progress_callback: Optional[Callable[[int], None]] = None,
     ) -> str:
         """Upload a file using the resumable upload API. Returns the new file ID."""
         file_size = source_path.stat().st_size
@@ -339,9 +338,9 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
         location: ColdStorageLocation,
         query: str,
         page_size: int,
-        page_token: str | None = None,
-    ) -> dict[str, Any]:
-        params: dict[str, Any] = {
+        page_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
             "q": query,
             "pageSize": max(1, min(page_size, 1000)),
             "fields": "nextPageToken,files(id,name,size,mimeType,createdTime,modifiedTime,appProperties)",
@@ -362,14 +361,14 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
         return response.json()
 
     def _list_app_files_page(
-        self, location: ColdStorageLocation, page_size: int, page_token: str | None = None
-    ) -> dict[str, Any]:
+        self, location: ColdStorageLocation, page_size: int, page_token: Optional[str] = None
+    ) -> Dict[str, Any]:
         return self._list_files_page(
             location, self._build_app_query(location), page_size, page_token
         )
 
     @staticmethod
-    def _normalise_file_item(item: dict[str, Any]) -> dict[str, Any]:
+    def _normalise_file_item(item: Dict[str, Any]) -> Dict[str, Any]:
         """Convert a raw Drive API file object to the canonical File Fridge dict."""
         app_props = item.get("appProperties") or {}
         return {
@@ -387,8 +386,8 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
         }
 
     def list_managed_files(
-        self, location: ColdStorageLocation, page_size: int = 100, page_token: str | None = None
-    ) -> dict[str, Any]:
+        self, location: ColdStorageLocation, page_size: int = 100, page_token: Optional[str] = None
+    ) -> Dict[str, Any]:
         payload = self._list_app_files_page(location, page_size=page_size, page_token=page_token)
         files = [self._normalise_file_item(item) for item in payload.get("files", [])]
         return {
@@ -397,8 +396,8 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
         }
 
     def list_all_folder_files(
-        self, location: ColdStorageLocation, page_size: int = 100, page_token: str | None = None
-    ) -> dict[str, Any]:
+        self, location: ColdStorageLocation, page_size: int = 100, page_token: Optional[str] = None
+    ) -> Dict[str, Any]:
         """List every file in the configured folder, including externally-added ones.
 
         Each returned item includes ``is_managed`` (bool) and ``ff_location_id`` (str|None)
@@ -414,7 +413,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
             "next_page_token": payload.get("nextPageToken"),
         }
 
-    def get_usage_stats(self, location: ColdStorageLocation) -> dict[str, int | None]:
+    def get_usage_stats(self, location: ColdStorageLocation) -> Dict[str, Optional[int]]:
         """Return Drive quota statistics.
 
         app_used_bytes is omitted here because computing it requires paginating every managed
@@ -461,7 +460,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
                 break
         return app_used
 
-    def validate_location(self, location: ColdStorageLocation) -> tuple[bool, str | None]:
+    def validate_location(self, location: ColdStorageLocation) -> Tuple[bool, Optional[str]]:
         config = self._get_config(location)
         if not config.get("client_id"):
             return False, "Missing Google Drive client ID"
@@ -479,13 +478,13 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
         relative_path: Path,
         location: ColdStorageLocation,
         operation_mode: OperationType,
-        progress_callback: Callable[[int], None] | None = None,
-    ) -> tuple[bool, str | None, str | None, str | None]:
+        progress_callback: Optional[Callable[[int], None]] = None,
+    ) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
         if operation_mode == OperationType.SYMLINK:
             return False, "Operation 'symlink' is not supported by backend 'gdrive'", None, None
 
         try:
-            metadata: dict[str, Any] = {
+            metadata: Dict[str, Any] = {
                 "name": relative_path.name,
                 "appProperties": {
                     "file_fridge_managed": "true",
@@ -540,7 +539,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
             return False, f"Google Drive freeze failed: {exc}", None, None
 
     def _stream_to_local(
-        self, file_id: str, destination_path: Path, headers: dict[str, str]
+        self, file_id: str, destination_path: Path, headers: Dict[str, str]
     ) -> None:
         """Stream a Drive file to a local path using an atomic temp-then-replace write."""
         destination_path.parent.mkdir(parents=True, exist_ok=True)
@@ -568,7 +567,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
         storage_reference: str,
         destination_path: Path,
         location: ColdStorageLocation,
-    ) -> tuple[bool, str | None]:
+    ) -> Tuple[bool, Optional[str]]:
         """Download a file to a local path without removing it from Drive."""
         try:
             file_id = self._parse_reference(storage_reference)
@@ -600,7 +599,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
         destination_path: Path,
         location: ColdStorageLocation,
         operation_mode: OperationType,
-    ) -> tuple[bool, str | None]:
+    ) -> Tuple[bool, Optional[str]]:
         if operation_mode == OperationType.SYMLINK:
             return False, "Operation 'symlink' is not supported by backend 'gdrive'"
 
@@ -662,7 +661,7 @@ class GoogleDriveColdStorageBackend(ColdStorageBackend):
 
     def delete(
         self, storage_reference: str, location: ColdStorageLocation
-    ) -> tuple[bool, str | None]:
+    ) -> Tuple[bool, Optional[str]]:
         try:
             file_id = self._parse_reference(storage_reference)
             response = httpx.delete(

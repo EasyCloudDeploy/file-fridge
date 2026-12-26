@@ -5,7 +5,8 @@ import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -18,12 +19,12 @@ class FileOperation:
     file_name: str
     operation: str  # "move_to_cold", "move_to_hot", "copy"
     bytes_total: int
-    file_path: str | None = None
-    destination_path: str | None = None
+    file_path: Optional[str] = None
+    destination_path: Optional[str] = None
     bytes_transferred: int = 0
     start_time: float = 0.0
     current_speed: int = 0  # bytes per second
-    eta: int | None = None  # seconds remaining
+    eta: Optional[int] = None  # seconds remaining
 
     @property
     def percent(self) -> int:
@@ -40,8 +41,8 @@ class FileOperationError:
     operation_id: str
     file_name: str
     operation: str
-    file_path: str | None
-    destination_path: str | None
+    file_path: Optional[str]
+    destination_path: Optional[str]
     error_message: str
 
 
@@ -53,15 +54,15 @@ class ScanProgress:
     path_id: int
     status: str  # "running", "completed", "failed", "stopped"
     started_at: str
-    completed_at: str | None = None
+    completed_at: Optional[str] = None
     total_files: int = 0
     files_processed: int = 0
     files_moved_to_cold: int = 0
     files_moved_to_hot: int = 0
     files_skipped: int = 0
-    current_operations: list[FileOperation] = field(default_factory=list)
-    failed_operations: list[FileOperationError] = field(default_factory=list)
-    errors: list[str] = field(default_factory=list)
+    current_operations: List[FileOperation] = field(default_factory=list)
+    failed_operations: List[FileOperationError] = field(default_factory=list)
+    errors: List[str] = field(default_factory=list)
     stop_requested: bool = False
 
     def to_dict(self) -> dict:
@@ -114,8 +115,8 @@ class ScanProgressManager:
     def __init__(self):
         """Initialize the progress manager."""
         self._lock = threading.RLock()
-        self._scans: dict[int, ScanProgress] = {}
-        self._scans_by_id: dict[str, ScanProgress] = {}
+        self._scans: Dict[int, ScanProgress] = {}
+        self._scans_by_id: Dict[str, ScanProgress] = {}
         self._cleanup_thread = None
         self._cleanup_interval = 300
         self._start_cleanup_thread()
@@ -195,7 +196,7 @@ class ScanProgressManager:
                 scan_id=scan_id,
                 path_id=path_id,
                 status="running",
-                started_at=datetime.now(tz=UTC).isoformat(),
+                started_at=datetime.now(tz=timezone.utc).isoformat(),
                 total_files=total_files,
             )
 
@@ -219,8 +220,8 @@ class ScanProgressManager:
         file_name: str,
         operation: str,
         file_size: int,
-        file_path: str | None = None,
-        destination_path: str | None = None,
+        file_path: Optional[str] = None,
+        destination_path: Optional[str] = None,
     ) -> str:
         """
         Start tracking a file operation.
@@ -259,7 +260,7 @@ class ScanProgressManager:
 
             return operation_id
 
-    def get_all_current_operations(self) -> list[dict]:
+    def get_all_current_operations(self) -> List[dict]:
         """Return all in-flight file operations across active scans."""
         with self._lock:
             operations = []
@@ -285,7 +286,7 @@ class ScanProgressManager:
                     )
             return operations
 
-    def get_all_failed_operations(self) -> list[dict]:
+    def get_all_failed_operations(self) -> List[dict]:
         """Return all failed file operations across retained scans."""
         with self._lock:
             failed_operations = []
@@ -348,7 +349,7 @@ class ScanProgressManager:
         operation_id: str,
         operation: str,
         success: bool = True,
-        error: str | None = None,
+        error: Optional[str] = None,
     ):
         """
         Mark a file operation as complete.
@@ -453,12 +454,12 @@ class ScanProgressManager:
 
             progress = self._scans[path_id]
             progress.status = status
-            progress.completed_at = datetime.now(tz=UTC).isoformat()
+            progress.completed_at = datetime.now(tz=timezone.utc).isoformat()
             progress.current_operations = []  # Clear any pending operations
 
             logger.info("Scan %s finished with status: %s", progress.scan_id, status)
 
-    def get_progress(self, path_id: int) -> dict | None:
+    def get_progress(self, path_id: int) -> Optional[dict]:
         """
         Get current progress for a path.
 
@@ -473,7 +474,7 @@ class ScanProgressManager:
                 return None
             return self._scans[path_id].to_dict()
 
-    def get_progress_by_scan_id(self, scan_id: str) -> dict | None:
+    def get_progress_by_scan_id(self, scan_id: str) -> Optional[dict]:
         """
         Get progress by scan ID.
 

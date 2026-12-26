@@ -4,10 +4,9 @@ import base64
 import json
 import logging
 import time
-from collections.abc import Generator
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Generator, List, Optional
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Query
@@ -33,6 +32,7 @@ from app.models import (
     StorageType,
     User,
 )
+from app.security import PermissionChecker
 from app.schemas import (
     BulkActionResponse,
     BulkActionResult,
@@ -48,7 +48,7 @@ from app.schemas import (
 from app.schemas import (
     StorageType as StorageTypeSchema,
 )
-from app.security import PermissionChecker, get_current_user
+from app.security import get_current_user
 from app.services.browser_service import check_path_permission, normalize_client_path
 from app.services.cold_storage_backends import get_backend
 from app.services.file_freezer import FileFreezer
@@ -63,8 +63,8 @@ logger = logging.getLogger(__name__)
 
 
 def _get_storage_location_for_file(
-    file_path: str, monitored_path: MonitoredPath, storage_location_id: int | None = None
-) -> dict | None:
+    file_path: str, monitored_path: MonitoredPath, storage_location_id: Optional[int] = None
+) -> Optional[dict]:
     """Determine the cold storage location for a file based on its path."""
     if not monitored_path or not monitored_path.storage_locations:
         return None
@@ -123,9 +123,9 @@ def _get_storage_location_for_file(
 def _serialize_file(
     file: FileInventory,
     paths_map: dict,
-    pinned_paths_set: set | None = None,
-    operation_lookup: dict | None = None,
-    file_record_lookup: dict | None = None,
+    pinned_paths_set: Optional[set] = None,
+    operation_lookup: Optional[dict] = None,
+    file_record_lookup: Optional[dict] = None,
 ) -> dict:
     """Serialize a FileInventory object to a dictionary for JSON output."""
     operation_lookup = operation_lookup or {}
@@ -217,7 +217,7 @@ def _serialize_remote_cached_file(
     peer: P2PPeer,
     *,
     peer_count: int = 1,
-    peer_names: list[str] | None = None,
+    peer_names: Optional[list[str]] = None,
 ) -> dict:
     """Serialize a cached remote file into the same shape used by /files UI."""
     file_mtime = remote_file.file_mtime.isoformat() if remote_file.file_mtime else None
@@ -382,7 +382,7 @@ def get_file_details(
     }
 
 
-def _parse_tag_ids(tag_ids: str | None) -> list[int] | None:
+def _parse_tag_ids(tag_ids: Optional[str]) -> Optional[List[int]]:
     """Parse comma-separated tag IDs string into a list of integers."""
     if not tag_ids:
         return None
@@ -392,7 +392,7 @@ def _parse_tag_ids(tag_ids: str | None) -> list[int] | None:
         raise ValueError("Invalid tag_ids format. Must be comma-separated integers.") from None
 
 
-def parse_google_search(query_str: str | None) -> dict:
+def parse_google_search(query_str: Optional[str]) -> dict:
     """Parses a Google-like search query string into structured parameters securely."""
     import re
 
@@ -496,7 +496,7 @@ def _apply_filters(
         if criteria.file_status == "missing_cold":
             query = query.filter(
                 FileInventory.status == FileStatus.MISSING,
-                FileInventory.cold_storage_location_id.isnot(None),
+                FileInventory.cold_storage_location_id.isnot(None)
             )
         else:
             query = query.filter(FileInventory.status == criteria.file_status)
@@ -528,7 +528,7 @@ def _apply_filters(
             if search_params["status"] == "missing_cold":
                 query = query.filter(
                     FileInventory.status == FileStatus.MISSING,
-                    FileInventory.cold_storage_location_id.isnot(None),
+                    FileInventory.cold_storage_location_id.isnot(None)
                 )
             else:
                 query = query.filter(FileInventory.status == search_params["status"])
@@ -642,8 +642,8 @@ def _apply_cursor_pagination(query: "Query", sort_field, cursor_data, is_descend
 
 
 def _generate_next_cursor(
-    files_list: list[FileInventory], sort_by: str, valid_sort_fields: list[str]
-) -> str | None:
+    files_list: List[FileInventory], sort_by: str, valid_sort_fields: List[str]
+) -> Optional[str]:
     """Generate a base64-encoded cursor for the next page of results."""
     if not files_list:
         return None
@@ -672,51 +672,51 @@ def _generate_next_cursor(
 @router.get("", responses={400: {"description": "Invalid query parameters"}})
 def list_files(
     path_id: Annotated[
-        int | None, FastAPIQuery(description="Filter by monitored path ID")
+        Optional[int], FastAPIQuery(description="Filter by monitored path ID")
     ] = None,
     storage_type: Annotated[
-        StorageTypeSchema | None, FastAPIQuery(description="Filter by storage type (hot/cold)")
+        Optional[StorageTypeSchema], FastAPIQuery(description="Filter by storage type (hot/cold)")
     ] = None,
     file_status: Annotated[
-        str | None, FastAPIQuery(alias="status", description="Filter by file status")
+        Optional[str], FastAPIQuery(alias="status", description="Filter by file status")
     ] = None,
-    search: Annotated[str | None, FastAPIQuery(description="Search in file path")] = None,
+    search: Annotated[Optional[str], FastAPIQuery(description="Search in file path")] = None,
     extension: Annotated[
-        str | None, FastAPIQuery(description="Filter by file extension (e.g., .pdf, .jpg)")
+        Optional[str], FastAPIQuery(description="Filter by file extension (e.g., .pdf, .jpg)")
     ] = None,
-    mime_type: Annotated[str | None, FastAPIQuery(description="Filter by MIME type")] = None,
+    mime_type: Annotated[Optional[str], FastAPIQuery(description="Filter by MIME type")] = None,
     has_checksum: Annotated[
-        bool | None, FastAPIQuery(description="Filter files with/without checksum")
+        Optional[bool], FastAPIQuery(description="Filter files with/without checksum")
     ] = None,
     tag_ids: Annotated[
-        str | None, FastAPIQuery(description="Filter by tag IDs (comma-separated)")
+        Optional[str], FastAPIQuery(description="Filter by tag IDs (comma-separated)")
     ] = None,
     is_pinned: Annotated[
-        bool | None, FastAPIQuery(description="Filter by pinned status")
+        Optional[bool], FastAPIQuery(description="Filter by pinned status")
     ] = None,
     min_size: Annotated[
-        int | None, FastAPIQuery(description="Minimum file size in bytes")
+        Optional[int], FastAPIQuery(description="Minimum file size in bytes")
     ] = None,
     max_size: Annotated[
-        int | None, FastAPIQuery(description="Maximum file size in bytes")
+        Optional[int], FastAPIQuery(description="Maximum file size in bytes")
     ] = None,
     min_mtime: Annotated[
-        datetime | None, FastAPIQuery(description="Minimum modification time")
+        Optional[datetime], FastAPIQuery(description="Minimum modification time")
     ] = None,
     max_mtime: Annotated[
-        datetime | None, FastAPIQuery(description="Maximum modification time")
+        Optional[datetime], FastAPIQuery(description="Maximum modification time")
     ] = None,
     storage_location_id: Annotated[
-        int | None, FastAPIQuery(description="Filter by cold storage location ID")
+        Optional[int], FastAPIQuery(description="Filter by cold storage location ID")
     ] = None,
     remote_peer_id: Annotated[
-        int | None, FastAPIQuery(description="Filter by remote P2P peer ID")
+        Optional[int], FastAPIQuery(description="Filter by remote P2P peer ID")
     ] = None,
     remote_only: Annotated[
-        bool | None, FastAPIQuery(description="Filter to show only remote P2P files")
+        Optional[bool], FastAPIQuery(description="Filter to show only remote P2P files")
     ] = None,
     local_only: Annotated[
-        bool | None, FastAPIQuery(description="Filter to show only local files")
+        Optional[bool], FastAPIQuery(description="Filter to show only local files")
     ] = None,
     sort_by: Annotated[
         str,
@@ -732,7 +732,7 @@ def list_files(
         int, FastAPIQuery(ge=10, le=500, description="Number of items per page (for pagination)")
     ] = 100,
     cursor: Annotated[
-        str | None, FastAPIQuery(description="Pagination cursor (base64 encoded)")
+        Optional[str], FastAPIQuery(description="Pagination cursor (base64 encoded)")
     ] = None,
     db: Annotated[Session, Depends(get_db)] = None,
     current_user: Annotated[User, Depends(get_current_user)] = None,
@@ -1334,7 +1334,7 @@ def move_file(
 def browse_files(
     db: Annotated[Session, Depends(get_db)],
     directory: str,
-    storage_type: str | None = "hot",
+    storage_type: Optional[str] = "hot",
 ):
     """Browse files in a directory. Restricted to configured paths."""
     try:
@@ -1857,7 +1857,7 @@ def get_file_relocation_status(inventory_id: int):
 @router.post("/metadata/backfill", status_code=status.HTTP_200_OK)
 def backfill_metadata(
     db: Annotated[Session, Depends(get_db)],
-    path_id: int | None = None,
+    path_id: Optional[int] = None,
     batch_size: int = FastAPIQuery(100, ge=1, le=1000, description="Files to process per batch"),
     compute_checksum: bool = FastAPIQuery(True, description="Whether to compute file checksums"),
 ):
@@ -2457,7 +2457,11 @@ def bulk_delete_files(
     for file_id in request.file_ids:
         try:
             # Get the file from inventory
-            inventory_entry = db.query(FileInventory).filter(FileInventory.id == file_id).first()
+            inventory_entry = (
+                db.query(FileInventory)
+                .filter(FileInventory.id == file_id)
+                .first()
+            )
 
             if not inventory_entry:
                 results.append(
@@ -2485,9 +2489,11 @@ def bulk_delete_files(
 
             db.delete(inventory_entry)
             db.commit()
-
+            
             results.append(
-                BulkActionResult(file_id=file_id, success=True, message="File deleted successfully")
+                BulkActionResult(
+                    file_id=file_id, success=True, message="File deleted successfully"
+                )
             )
             successful += 1
 
@@ -2495,7 +2501,7 @@ def bulk_delete_files(
             db.rollback()
             results.append(
                 BulkActionResult(
-                    file_id=file_id, success=False, message=f"Error deleting file: {e!s}"
+                    file_id=file_id, success=False, message=f"Error deleting file: {str(e)}"
                 )
             )
             failed += 1

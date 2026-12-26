@@ -1,7 +1,7 @@
 """API routes for user management."""
 
 import logging
-from typing import Annotated
+from typing import Annotated, List
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 admin_only = [Depends(PermissionChecker("admin"))]
 
 
-@router.get("", response_model=list[schemas.UserOut], dependencies=admin_only)
+@router.get("", response_model=List[schemas.UserOut], dependencies=admin_only)
 def list_users(db: Annotated[Session, Depends(get_db)]):
     """List all users."""
     return db.query(User).all()
@@ -74,7 +74,7 @@ def create_user(
 @router.put("/{user_id}/roles", response_model=schemas.UserOut, dependencies=admin_only)
 def update_user_roles(
     user_id: int,
-    roles: list[str],
+    roles: List[str],
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(PermissionChecker("admin"))],
 ):

@@ -1,9 +1,8 @@
 """Base interfaces for cold storage backend modules."""
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Optional, Protocol, Tuple
 
 from app.models import ColdStorageLocation, OperationType
 
@@ -25,7 +24,7 @@ class ColdStorageBackend(Protocol):
 
     def capabilities(self) -> ColdStorageCapabilities: ...
 
-    def validate_location(self, location: ColdStorageLocation) -> tuple[bool, str | None]: ...
+    def validate_location(self, location: ColdStorageLocation) -> Tuple[bool, Optional[str]]: ...
 
     def build_reference(self, location: ColdStorageLocation, relative_path: Path) -> str: ...
 
@@ -35,8 +34,8 @@ class ColdStorageBackend(Protocol):
         relative_path: Path,
         location: ColdStorageLocation,
         operation_mode: OperationType,
-        progress_callback: Callable[[int], None] | None = None,
-    ) -> tuple[bool, str | None, str | None, str | None]:
+        progress_callback: Optional[Callable[[int], None]] = None,
+    ) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
         """Freeze from hot storage into backend.
 
         Returns (success, error, storage_reference, checksum_after).
@@ -49,7 +48,7 @@ class ColdStorageBackend(Protocol):
         destination_path: Path,
         location: ColdStorageLocation,
         operation_mode: OperationType,
-    ) -> tuple[bool, str | None]:
+    ) -> Tuple[bool, Optional[str]]:
         """Thaw from backend to hot storage.
 
         Returns (success, error).
@@ -60,14 +59,14 @@ class ColdStorageBackend(Protocol):
 
     def delete(
         self, storage_reference: str, location: ColdStorageLocation
-    ) -> tuple[bool, str | None]: ...
+    ) -> Tuple[bool, Optional[str]]: ...
 
     def download_file(
         self,
         storage_reference: str,
         destination_path: Path,
         location: ColdStorageLocation,
-    ) -> tuple[bool, str | None]:
+    ) -> Tuple[bool, Optional[str]]:
         """Download a file to a local path without removing it from the backend.
 
         Returns (success, error).

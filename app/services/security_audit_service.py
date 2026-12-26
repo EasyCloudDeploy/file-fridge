@@ -1,7 +1,8 @@
 """Service for logging security-relevant events."""
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+from typing import Optional
 
 from sqlalchemy.orm import Session
 
@@ -53,7 +54,7 @@ class SecurityAuditService:
         event_type: str,
         message: str,
         initiated_by: str,
-        event_metadata: dict | None = None,
+        event_metadata: Optional[dict] = None,
     ) -> None:
         """Internal logging helper."""
         entry = SecurityAuditLog(
@@ -61,7 +62,7 @@ class SecurityAuditService:
             message=message,
             initiated_by=initiated_by,
             event_metadata=event_metadata or {},
-            timestamp=datetime.now(tz=UTC),
+            timestamp=datetime.now(tz=timezone.utc),
         )
         db.add(entry)
         db.flush()

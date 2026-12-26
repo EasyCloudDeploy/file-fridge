@@ -54,7 +54,6 @@ class SchedulerService:
             engine_options["connect_args"] = {"check_same_thread": False}
             if ":memory:" in jobstore_url or settings.database_path == ":memory:":
                 from sqlalchemy.pool import StaticPool
-
                 engine_options["poolclass"] = StaticPool
 
         jobstore = SQLAlchemyJobStore(url=jobstore_url, engine_options=engine_options)
@@ -1094,6 +1093,7 @@ def decrypt_location_job_func(location_id: int):
         db.close()
 
 
+
 def cleanup_orphaned_fftmp_job_func():
     """Daily job to clean up orphaned .fftmp files older than 7 days."""
     from datetime import datetime, timedelta
@@ -1146,6 +1146,7 @@ def cleanup_orphaned_fftmp_job_func():
         logger.exception("Error in orphaned .fftmp cleanup job")
     finally:
         db.close()
+
 
 
 def recall_location_job_func(location_id: int):

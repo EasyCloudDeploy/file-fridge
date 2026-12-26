@@ -1,7 +1,7 @@
 """Statistics cleanup service for data retention management."""
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -37,7 +37,7 @@ class StatsCleanupService:
         for temp_file in directory.rglob("*.fftmp"):
             try:
                 stat = temp_file.stat()
-                mtime = datetime.fromtimestamp(stat.st_mtime, UTC)
+                mtime = datetime.fromtimestamp(stat.st_mtime, timezone.utc)
 
                 if mtime < cutoff_time:
                     total_size_freed += stat.st_size
@@ -62,7 +62,7 @@ class StatsCleanupService:
             dict: Statistics about cleanup operation
         """
         try:
-            cutoff_time = datetime.now(UTC) - timedelta(hours=24)
+            cutoff_time = datetime.now(timezone.utc) - timedelta(hours=24)
             total_deleted_count = 0
             total_size_freed = 0
 
@@ -114,7 +114,7 @@ class StatsCleanupService:
         """
         try:
             # Calculate cutoff date
-            cutoff_date = datetime.now(UTC) - timedelta(days=settings.stats_retention_days)
+            cutoff_date = datetime.now(timezone.utc) - timedelta(days=settings.stats_retention_days)
 
             logger.info(
                 f"Starting stats cleanup: deleting records older than {cutoff_date} "

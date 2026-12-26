@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from datetime import UTC
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -13,18 +12,12 @@ from sqlalchemy.orm import Session
 
 from app.constants import RESOURCE_REMOTE_CONNECTIONS
 from app.database import get_db
-from app.models import (
-    FileInventory,
-    FileStatus,
-    P2PPeer,
-    P2PPeerStatus,
-    RemoteSharedFileCache,
-    User,
-)
+from app.models import FileInventory, FileStatus, P2PPeer, P2PPeerStatus, RemoteSharedFileCache, User
 from app.schemas import (
     P2PCurrentPskResponse,
     P2PManifestPushRequest,
     P2PNetworkConfigCreate,
+    PskExportRequest,
     P2PNetworkConfigResponse,
     P2PNetworkConfigSetupResponse,
     P2PNetworkConfigUpdate,
@@ -36,7 +29,6 @@ from app.schemas import (
     P2PPullRequest,
     P2PPullResponse,
     P2PRemoteFileCacheResponse,
-    PskExportRequest,
 )
 from app.security import PermissionChecker
 from app.services.instance_config_service import instance_config_service
@@ -130,7 +122,6 @@ def get_network_psk(
     current_user: Annotated[User, Depends(PermissionChecker(RESOURCE_REMOTE_CONNECTIONS))],
 ):
     from app.security import verify_password
-
     if not verify_password(payload.password, current_user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid password")
 
@@ -366,9 +357,9 @@ def get_manifest_for_peers(
     elif x_ff_peer_id:
         peer = db.query(P2PPeer).filter(P2PPeer.peer_id == x_ff_peer_id).first()
         if peer:
-            from datetime import datetime
+            from datetime import datetime, timezone
 
-            peer.last_seen_at = datetime.now(UTC)
+            peer.last_seen_at = datetime.now(timezone.utc)
             db.commit()
 
     instance_name = instance_config_service.get_instance_name(db) or "File Fridge"

@@ -4,8 +4,9 @@ import logging
 import threading
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -115,7 +116,7 @@ class RelocationTaskManager:
                         task_id = task.task_id
                         # Claim the task
                         task.status = RelocationTaskStatus.RUNNING
-                        task.started_at = datetime.now(tz=UTC)
+                        task.started_at = datetime.now(tz=timezone.utc)
                         db.commit()
                     else:
                         task_id = None
@@ -162,7 +163,7 @@ class RelocationTaskManager:
         try:
             from datetime import timedelta
 
-            cutoff_date = datetime.now(tz=UTC) - timedelta(days=1)
+            cutoff_date = datetime.now(tz=timezone.utc) - timedelta(days=1)
             # Find old tasks
             db.query(RelocationTask).filter(
                 RelocationTask.status.in_(
@@ -331,7 +332,7 @@ class RelocationTaskManager:
 
             # Mark task as completed
             task.status = RelocationTaskStatus.COMPLETED
-            task.completed_at = datetime.now(tz=UTC)
+            task.completed_at = datetime.now(tz=timezone.utc)
             task.new_file_path = str(new_file_path)
             task.bytes_transferred = file_size
 
@@ -358,7 +359,7 @@ class RelocationTaskManager:
 
             task.status = RelocationTaskStatus.FAILED
             task.error_message = str(e)
-            task.completed_at = datetime.now(tz=UTC)
+            task.completed_at = datetime.now(tz=timezone.utc)
             db.commit()
 
     def create_task(
@@ -416,7 +417,7 @@ class RelocationTaskManager:
             finally:
                 db.close()
 
-    def get_task(self, task_id: str) -> dict | None:
+    def get_task(self, task_id: str) -> Optional[dict]:
         """Get task status by task ID."""
         db = SessionLocal()
         try:
@@ -427,7 +428,7 @@ class RelocationTaskManager:
         finally:
             db.close()
 
-    def get_task_for_inventory(self, inventory_id: int) -> dict | None:
+    def get_task_for_inventory(self, inventory_id: int) -> Optional[dict]:
         """Get active task for an inventory entry."""
         db = SessionLocal()
         try:
@@ -447,7 +448,7 @@ class RelocationTaskManager:
         finally:
             db.close()
 
-    def get_all_active_tasks(self, db: Session = None) -> list[dict]:
+    def get_all_active_tasks(self, db: Session = None) -> List[dict]:
         """Get all active (pending or running) tasks."""
         _db = db or SessionLocal()
         try:
@@ -465,7 +466,7 @@ class RelocationTaskManager:
             if not db:
                 _db.close()
 
-    def get_recent_tasks(self, limit: int = 20, db: Session = None) -> list[dict]:
+    def get_recent_tasks(self, limit: int = 20, db: Session = None) -> List[dict]:
         """Get recent tasks (active and recently completed)."""
         _db = db or SessionLocal()
         try:
