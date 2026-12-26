@@ -21,6 +21,9 @@
             <a href="#smtp" class="list-group-item list-group-item-action notifiers-only d-none" data-section="smtp">
                 <i class="bi bi-envelope-at me-2"></i>SMTP Server
             </a>
+            <a href="#playback-webhooks" class="list-group-item list-group-item-action notifiers-only d-none" data-section="playback-webhooks">
+                <i class="bi bi-play-circle me-2"></i>Playback Webhooks
+            </a>
         </div>
     </div>
 
@@ -358,6 +361,109 @@
                     <div id="smtp-error-message" class="alert alert-danger mt-3 d-none" role="alert">
                         <i class="bi bi-exclamation-triangle me-2"></i>
                         <span id="smtp-error-text"></span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Playback Webhooks Section -->
+        <div id="playback-webhooks-section" class="settings-section d-none">
+            <div class="card mb-4">
+                <div class="card-header">
+                    <h5 class="mb-0">
+                        <i class="bi bi-play-circle me-2"></i>Playback Webhooks (Plex / Tautulli)
+                    </h5>
+                </div>
+                <div class="card-body">
+                    <p class="text-muted small">
+                        Configure the dedicated webhook secret and path mapping for immediate thaw on play.
+                        Endpoints: <code>/api/v1/webhooks/plex</code>, <code>/api/v1/webhooks/tautulli</code>,
+                        and <code>/api/v1/webhooks/playback</code>.
+                    </p>
+
+                    <div class="mb-3">
+                        <span class="badge bg-secondary" id="playback-webhook-status-badge">Loading...</span>
+                    </div>
+
+                    <div id="playback-webhook-env-warning" class="alert alert-warning d-none" role="alert">
+                        <i class="bi bi-lock-fill me-2"></i>
+                        <span id="playback-webhook-env-warning-text"></span>
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-2 mb-3">
+                        <button type="button" class="btn btn-primary" id="playback-webhook-rotate-btn">
+                            <i class="bi bi-arrow-repeat me-1"></i>Generate / Rotate Token
+                        </button>
+                        <button type="button" class="btn btn-outline-danger" id="playback-webhook-clear-btn">
+                            <i class="bi bi-trash me-1"></i>Revoke / Clear Token
+                        </button>
+                    </div>
+
+                    <div id="playback-webhook-token-reveal" class="alert alert-success d-none" role="alert">
+                        <h6 class="alert-heading"><i class="bi bi-shield-check me-2"></i>Token (shown once)</h6>
+                        <p class="small mb-2">Copy this token now. It will not be shown again.</p>
+                        <div class="input-group mb-2">
+                            <label for="playback-webhook-token-value" class="visually-hidden">Generated playback webhook token</label>
+                            <input type="text" class="form-control font-monospace small" id="playback-webhook-token-value" readonly>
+                            <button type="button" class="btn btn-outline-secondary" id="playback-webhook-copy-token-btn">Copy Token</button>
+                        </div>
+                        <div class="input-group">
+                            <label for="playback-webhook-plex-url" class="visually-hidden">Plex webhook URL including token</label>
+                            <input type="text" class="form-control font-monospace small" id="playback-webhook-plex-url" readonly>
+                            <button type="button" class="btn btn-outline-secondary" id="playback-webhook-copy-plex-url-btn">Copy Plex Webhook URL</button>
+                        </div>
+                    </div>
+
+                    <hr class="my-4">
+
+                    <form id="playback-webhook-settings-form">
+                        <div class="row">
+                            <div class="col-md-6">
+                                <div class="mb-3">
+                                    <label for="playback-incoming-prefix" class="form-label">Incoming Path Prefix</label>
+                                    <input type="text" class="form-control" id="playback-incoming-prefix"
+                                        placeholder="Path as reported by Plex/Tautulli (optional)">
+                                    <div class="form-text" id="playback-incoming-prefix-hint"></div>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="mb-3">
+                                    <label for="playback-local-prefix" class="form-label">Local Path Prefix</label>
+                                    <input type="text" class="form-control" id="playback-local-prefix"
+                                        placeholder="Matching path on this host (optional)">
+                                    <div class="form-text" id="playback-local-prefix-hint"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-4">
+                                <div class="mb-3">
+                                    <label for="playback-pre-thaw" class="form-label">Pre-thaw Next Episodes (0–5)</label>
+                                    <input type="number" class="form-control" id="playback-pre-thaw" min="0" max="5" step="1" value="1">
+                                    <div class="form-text" id="playback-pre-thaw-hint"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="d-grid gap-2 d-md-flex justify-content-md-end">
+                            <button type="submit" class="btn btn-primary" id="save-playback-webhook-btn">
+                                <span id="save-playback-webhook-text">
+                                    <i class="bi bi-check-circle me-2"></i>Save Playback Settings
+                                </span>
+                                <span id="save-playback-webhook-spinner" class="d-none">
+                                    <output class="spinner-border spinner-border-sm me-2 d-inline-block" aria-live="polite" aria-label="Saving playback webhook settings"></output>
+                                    Saving...
+                                </span>
+                            </button>
+                        </div>
+                    </form>
+
+                    <div id="playback-webhook-success-message" class="alert alert-success mt-3 d-none" role="alert">
+                        <i class="bi bi-check-circle me-2"></i>
+                        <span id="playback-webhook-success-text"></span>
+                    </div>
+                    <div id="playback-webhook-error-message" class="alert alert-danger mt-3 d-none" role="alert">
+                        <i class="bi bi-exclamation-triangle me-2"></i>
+                        <span id="playback-webhook-error-text"></span>
                     </div>
                 </div>
             </div>

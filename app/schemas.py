@@ -1196,6 +1196,14 @@ class SMTPSettingsUpdate(BaseModel):
     smtp_use_tls: Optional[bool] = Field(True, description="Use TLS encryption")
 
 
+class PlaybackWebhookSettingsUpdate(BaseModel):
+    """Update playback webhook path mapping and pre-thaw behavior."""
+
+    incoming_path_prefix: Optional[str] = None
+    local_path_prefix: Optional[str] = None
+    pre_thaw_next_episodes: int = Field(1, ge=0, le=5)
+
+
 # Rebuild models to resolve forward references
 MonitoredPath.model_rebuild()
 FileInventory.model_rebuild()

@@ -1,12 +1,14 @@
 """Service for managing instance configuration with database fallback."""
 
 import logging
-from typing import Optional
+import secrets
+from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import InstanceMetadata
+from app.utils.env_vars import env_var_is_set, env_var_raw_value
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +16,7 @@ logger = logging.getLogger(__name__)
 class InstanceConfigService:
     """Manages instance configuration with environment variable priority and database fallback."""
 
-    def get_instance_url(self, db: Session) -> Optional[str]:
+    def get_instance_url(self, db: Session) -> str | None:
         """
         Get the instance URL.
 
@@ -39,7 +41,7 @@ class InstanceConfigService:
 
         return None
 
-    def get_instance_name(self, db: Session) -> Optional[str]:
+    def get_instance_name(self, db: Session) -> str | None:
         """
         Get the instance name.
 
@@ -64,7 +66,7 @@ class InstanceConfigService:
 
         return None
 
-    def set_instance_url(self, db: Session, url: Optional[str]) -> InstanceMetadata:
+    def set_instance_url(self, db: Session, url: str | None) -> InstanceMetadata:
         """
         Set the instance URL in the database.
 
@@ -94,7 +96,7 @@ class InstanceConfigService:
         logger.info(f"Instance URL updated in database: {url}")
         return metadata
 
-    def set_instance_name(self, db: Session, name: Optional[str]) -> InstanceMetadata:
+    def set_instance_name(self, db: Session, name: str | None) -> InstanceMetadata:
         """
         Set the instance name in the database.
 
@@ -122,7 +124,7 @@ class InstanceConfigService:
         logger.info(f"Instance name updated in database: {name}")
         return metadata
 
-    def get_smtp_host(self, db: Session) -> Optional[str]:
+    def get_smtp_host(self, db: Session) -> str | None:
         if settings.smtp_host:
             return settings.smtp_host
         metadata = db.query(InstanceMetadata).first()
@@ -138,7 +140,7 @@ class InstanceConfigService:
             return metadata.smtp_port
         return 587
 
-    def get_smtp_user(self, db: Session) -> Optional[str]:
+    def get_smtp_user(self, db: Session) -> str | None:
         if settings.smtp_host:
             return settings.smtp_user
         metadata = db.query(InstanceMetadata).first()
@@ -146,7 +148,7 @@ class InstanceConfigService:
             return metadata.smtp_user
         return None
 
-    def get_smtp_password(self, db: Session) -> Optional[str]:
+    def get_smtp_password(self, db: Session) -> str | None:
         if settings.smtp_host:
             return settings.smtp_password
         metadata = db.query(InstanceMetadata).first()
@@ -154,7 +156,7 @@ class InstanceConfigService:
             return metadata.smtp_password
         return None
 
-    def get_smtp_sender(self, db: Session) -> Optional[str]:
+    def get_smtp_sender(self, db: Session) -> str | None:
         if settings.smtp_sender:
             return settings.smtp_sender
         metadata = db.query(InstanceMetadata).first()
@@ -173,11 +175,11 @@ class InstanceConfigService:
     def set_smtp_config(
         self,
         db: Session,
-        smtp_host: Optional[str],
+        smtp_host: str | None,
         smtp_port: int,
-        smtp_user: Optional[str],
-        smtp_password: Optional[str],
-        smtp_sender: Optional[str],
+        smtp_user: str | None,
+        smtp_password: str | None,
+        smtp_sender: str | None,
         smtp_use_tls: bool,
     ) -> InstanceMetadata:
         metadata = db.query(InstanceMetadata).first()
@@ -199,6 +201,163 @@ class InstanceConfigService:
         db.refresh(metadata)
         logger.info("Global SMTP settings updated in database")
         return metadata
+
+    def _metadata_row(self, db: Session) -> InstanceMetadata | None:
+        return db.query(InstanceMetadata).first()
+
+    def is_playback_webhook_token_env_configured(self) -> bool:
+        return env_var_is_set("PLAYBACK_WEBHOOK_TOKEN")
+
+    def get_playback_webhook_token(self, db: Session) -> str | None:
+        if self.is_playback_webhook_token_env_configured():
+            return env_var_raw_value("PLAYBACK_WEBHOOK_TOKEN")
+        metadata = self._metadata_row(db)
+        if metadata and metadata.playback_webhook_token:
+            return metadata.playback_webhook_token
+        # Pydantic-loaded config (e.g. deployment .env) when not stored in DB
+        if settings.playback_webhook_token:
+            return settings.playback_webhook_token
+        return None
+
+    def get_playback_webhook_incoming_path_prefix(self, db: Session) -> str | None:
+        if env_var_is_set("PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX"):
+            return settings.playback_webhook_incoming_path_prefix
+        metadata = self._metadata_row(db)
+        if metadata and metadata.playback_webhook_incoming_path_prefix:
+            return metadata.playback_webhook_incoming_path_prefix
+        return settings.playback_webhook_incoming_path_prefix
+
+    def get_playback_webhook_local_path_prefix(self, db: Session) -> str | None:
+        if env_var_is_set("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX"):
+            return settings.playback_webhook_local_path_prefix
+        metadata = self._metadata_row(db)
+        if metadata and metadata.playback_webhook_local_path_prefix:
+            return metadata.playback_webhook_local_path_prefix
+        return settings.playback_webhook_local_path_prefix
+
+    def get_playback_webhook_pre_thaw_next_episodes(self, db: Session) -> int:
+        if env_var_is_set("PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"):
+            return max(0, min(settings.playback_webhook_pre_thaw_next_episodes, 5))
+        metadata = self._metadata_row(db)
+        if metadata and metadata.playback_webhook_pre_thaw_next_episodes is not None:
+            return max(0, min(metadata.playback_webhook_pre_thaw_next_episodes, 5))
+        return 1
+
+    def _playback_prefix_source(self, env_name: str, metadata_value: str | None) -> str:
+        if env_var_is_set(env_name):
+            return "env"
+        if metadata_value:
+            return "db"
+        return "none"
+
+    def _playback_pre_thaw_source(self, db: Session, metadata: InstanceMetadata | None) -> str:
+        if env_var_is_set("PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"):
+            return "env"
+        if metadata and metadata.playback_webhook_pre_thaw_next_episodes is not None:
+            return "db"
+        return "default"
+
+    def get_playback_webhook_token_source(self, db: Session) -> str:
+        if self.is_playback_webhook_token_env_configured():
+            return "env"
+        metadata = self._metadata_row(db)
+        if metadata and metadata.playback_webhook_token_encrypted:
+            return "db"
+        if settings.playback_webhook_token:
+            return "env"
+        return "none"
+
+    def get_playback_webhook_settings_info(self, db: Session) -> dict[str, Any]:
+        metadata = self._metadata_row(db)
+        token_source = self.get_playback_webhook_token_source(db)
+        token_configured = token_source in ("env", "db")
+        incoming_db = metadata.playback_webhook_incoming_path_prefix if metadata else None
+        local_db = metadata.playback_webhook_local_path_prefix if metadata else None
+
+        return {
+            "token_configured": token_configured,
+            "token_source": token_source,
+            "is_token_env_configured": self.is_playback_webhook_token_env_configured(),
+            "incoming_path_prefix": self.get_playback_webhook_incoming_path_prefix(db),
+            "incoming_path_prefix_source": self._playback_prefix_source(
+                "PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX",
+                incoming_db,
+            ),
+            "local_path_prefix": self.get_playback_webhook_local_path_prefix(db),
+            "local_path_prefix_source": self._playback_prefix_source(
+                "PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX",
+                local_db,
+            ),
+            "pre_thaw_next_episodes": self.get_playback_webhook_pre_thaw_next_episodes(db),
+            "pre_thaw_next_episodes_source": self._playback_pre_thaw_source(db, metadata),
+            "can_edit_token": not self.is_playback_webhook_token_env_configured(),
+            "can_edit_incoming_path_prefix": not env_var_is_set(
+                "PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX"
+            ),
+            "can_edit_local_path_prefix": not env_var_is_set("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX"),
+            "can_edit_pre_thaw_next_episodes": not env_var_is_set(
+                "PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"
+            ),
+        }
+
+    def _ensure_metadata(self, db: Session) -> InstanceMetadata:
+        metadata = self._metadata_row(db)
+        if metadata:
+            return metadata
+        import uuid
+
+        metadata = InstanceMetadata(instance_uuid=str(uuid.uuid4()))
+        db.add(metadata)
+        db.flush()
+        return metadata
+
+    @staticmethod
+    def _normalize_optional_prefix(value: str | None) -> str | None:
+        if value is None:
+            return None
+        if "\x00" in value:
+            msg = "Value contains invalid null byte"
+            raise ValueError(msg)
+        stripped = value.strip()
+        return stripped if stripped else None
+
+    def set_playback_webhook_settings(
+        self,
+        db: Session,
+        *,
+        incoming_path_prefix: str | None,
+        local_path_prefix: str | None,
+        pre_thaw_next_episodes: int,
+    ) -> InstanceMetadata:
+        metadata = self._ensure_metadata(db)
+        if not env_var_is_set("PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX"):
+            metadata.playback_webhook_incoming_path_prefix = incoming_path_prefix
+        if not env_var_is_set("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX"):
+            metadata.playback_webhook_local_path_prefix = local_path_prefix
+        if not env_var_is_set("PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"):
+            metadata.playback_webhook_pre_thaw_next_episodes = max(
+                0, min(pre_thaw_next_episodes, 5)
+            )
+        db.commit()
+        db.refresh(metadata)
+        logger.info("Playback webhook settings updated in database")
+        return metadata
+
+    def rotate_playback_webhook_token(self, db: Session) -> str:
+        plaintext = secrets.token_urlsafe(32)
+        metadata = self._ensure_metadata(db)
+        metadata.playback_webhook_token = plaintext
+        db.commit()
+        db.refresh(metadata)
+        logger.info("Playback webhook token rotated in database")
+        return plaintext
+
+    def clear_playback_webhook_token(self, db: Session) -> None:
+        metadata = self._ensure_metadata(db)
+        metadata.playback_webhook_token = None
+        db.commit()
+        db.refresh(metadata)
+        logger.info("Playback webhook token cleared from database")
 
     def get_config_info(self, db: Session) -> dict:
         """
@@ -299,6 +458,7 @@ class InstanceConfigService:
                 },
                 "is_env_configured": bool(settings.smtp_host),
             },
+            "playback_webhook": self.get_playback_webhook_settings_info(db),
         }
 
 
