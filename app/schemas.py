@@ -4,7 +4,16 @@ import re
 from datetime import datetime
 from typing import Any, List, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl, TypeAdapter, validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    HttpUrl,
+    StrictInt,
+    TypeAdapter,
+    validator,
+)
 
 from app.models import (
     ColdStorageBackendType,
@@ -1201,7 +1210,7 @@ class PlaybackWebhookSettingsUpdate(BaseModel):
 
     incoming_path_prefix: Optional[str] = None
     local_path_prefix: Optional[str] = None
-    pre_thaw_next_episodes: int = Field(1, ge=0, le=5)
+    pre_thaw_next_episodes: StrictInt = Field(1, ge=0, le=5)
 
 
 # Rebuild models to resolve forward references

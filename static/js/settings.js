@@ -220,6 +220,10 @@ function initPlaybackWebhookSettings() {
                     method: 'DELETE'
                 });
                 if (response.ok) {
+                    const tokenInput = document.getElementById('playback-webhook-token-value');
+                    const plexUrlInput = document.getElementById('playback-webhook-plex-url');
+                    if (tokenInput) tokenInput.value = '';
+                    if (plexUrlInput) plexUrlInput.value = '';
                     document.getElementById('playback-webhook-token-reveal')?.classList.add('d-none');
                     showToast('Playback webhook token cleared', 'success');
                     await loadPlaybackWebhookConfig();

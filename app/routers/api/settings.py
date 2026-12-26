@@ -121,7 +121,7 @@ def rotate_playback_webhook_token(
             "token": token,
             "message": "Playback webhook token rotated successfully",
         },
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
 
 

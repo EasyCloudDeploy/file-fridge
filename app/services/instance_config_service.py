@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import InstanceMetadata
-from app.utils.env_vars import env_var_is_set, env_var_raw_value
+from app.utils.env_vars import env_var_is_set, env_var_raw_value, settings_field_explicitly_set
 
 logger = logging.getLogger(__name__)
 
@@ -206,37 +206,61 @@ class InstanceConfigService:
         return db.query(InstanceMetadata).first()
 
     def is_playback_webhook_token_env_configured(self) -> bool:
-        return env_var_is_set("PLAYBACK_WEBHOOK_TOKEN")
+        if env_var_is_set("PLAYBACK_WEBHOOK_TOKEN"):
+            return True
+        return settings_field_explicitly_set(settings, "playback_webhook_token") and bool(
+            settings.playback_webhook_token
+        )
 
-    def get_playback_webhook_token(self, db: Session) -> str | None:
-        if self.is_playback_webhook_token_env_configured():
+    def _effective_playback_webhook_token_from_settings(self) -> str | None:
+        if env_var_is_set("PLAYBACK_WEBHOOK_TOKEN"):
             return env_var_raw_value("PLAYBACK_WEBHOOK_TOKEN")
-        metadata = self._metadata_row(db)
-        if metadata and metadata.playback_webhook_token:
-            return metadata.playback_webhook_token
-        # Pydantic-loaded config (e.g. deployment .env) when not stored in DB
-        if settings.playback_webhook_token:
+        if settings_field_explicitly_set(settings, "playback_webhook_token"):
             return settings.playback_webhook_token
         return None
 
-    def get_playback_webhook_incoming_path_prefix(self, db: Session) -> str | None:
+    def is_playback_webhook_incoming_path_prefix_env_configured(self) -> bool:
         if env_var_is_set("PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX"):
+            return True
+        return settings_field_explicitly_set(settings, "playback_webhook_incoming_path_prefix")
+
+    def is_playback_webhook_local_path_prefix_env_configured(self) -> bool:
+        if env_var_is_set("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX"):
+            return True
+        return settings_field_explicitly_set(settings, "playback_webhook_local_path_prefix")
+
+    def is_playback_webhook_pre_thaw_env_configured(self) -> bool:
+        if env_var_is_set("PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"):
+            return True
+        return settings_field_explicitly_set(settings, "playback_webhook_pre_thaw_next_episodes")
+
+    def get_playback_webhook_token(self, db: Session) -> str | None:
+        configured = self._effective_playback_webhook_token_from_settings()
+        if configured:
+            return configured
+        metadata = self._metadata_row(db)
+        if metadata and metadata.playback_webhook_token:
+            return metadata.playback_webhook_token
+        return None
+
+    def get_playback_webhook_incoming_path_prefix(self, db: Session) -> str | None:
+        if self.is_playback_webhook_incoming_path_prefix_env_configured():
             return settings.playback_webhook_incoming_path_prefix
         metadata = self._metadata_row(db)
         if metadata and metadata.playback_webhook_incoming_path_prefix:
             return metadata.playback_webhook_incoming_path_prefix
-        return settings.playback_webhook_incoming_path_prefix
+        return None
 
     def get_playback_webhook_local_path_prefix(self, db: Session) -> str | None:
-        if env_var_is_set("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX"):
+        if self.is_playback_webhook_local_path_prefix_env_configured():
             return settings.playback_webhook_local_path_prefix
         metadata = self._metadata_row(db)
         if metadata and metadata.playback_webhook_local_path_prefix:
             return metadata.playback_webhook_local_path_prefix
-        return settings.playback_webhook_local_path_prefix
+        return None
 
     def get_playback_webhook_pre_thaw_next_episodes(self, db: Session) -> int:
-        if env_var_is_set("PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"):
+        if self.is_playback_webhook_pre_thaw_env_configured():
             return max(0, min(settings.playback_webhook_pre_thaw_next_episodes, 5))
         metadata = self._metadata_row(db)
         if metadata and metadata.playback_webhook_pre_thaw_next_episodes is not None:
@@ -244,14 +268,23 @@ class InstanceConfigService:
         return 1
 
     def _playback_prefix_source(self, env_name: str, metadata_value: str | None) -> str:
-        if env_var_is_set(env_name):
+        field_map = {
+            "PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX": (
+                self.is_playback_webhook_incoming_path_prefix_env_configured
+            ),
+            "PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX": (
+                self.is_playback_webhook_local_path_prefix_env_configured
+            ),
+        }
+        checker = field_map.get(env_name)
+        if checker and checker():
             return "env"
         if metadata_value:
             return "db"
         return "none"
 
     def _playback_pre_thaw_source(self, db: Session, metadata: InstanceMetadata | None) -> str:
-        if env_var_is_set("PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"):
+        if self.is_playback_webhook_pre_thaw_env_configured():
             return "env"
         if metadata and metadata.playback_webhook_pre_thaw_next_episodes is not None:
             return "db"
@@ -261,10 +294,12 @@ class InstanceConfigService:
         if self.is_playback_webhook_token_env_configured():
             return "env"
         metadata = self._metadata_row(db)
-        if metadata and metadata.playback_webhook_token_encrypted:
+        if (
+            metadata
+            and metadata.playback_webhook_token_encrypted
+            and metadata.playback_webhook_token
+        ):
             return "db"
-        if settings.playback_webhook_token:
-            return "env"
         return "none"
 
     def get_playback_webhook_settings_info(self, db: Session) -> dict[str, Any]:
@@ -291,13 +326,9 @@ class InstanceConfigService:
             "pre_thaw_next_episodes": self.get_playback_webhook_pre_thaw_next_episodes(db),
             "pre_thaw_next_episodes_source": self._playback_pre_thaw_source(db, metadata),
             "can_edit_token": not self.is_playback_webhook_token_env_configured(),
-            "can_edit_incoming_path_prefix": not env_var_is_set(
-                "PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX"
-            ),
-            "can_edit_local_path_prefix": not env_var_is_set("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX"),
-            "can_edit_pre_thaw_next_episodes": not env_var_is_set(
-                "PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"
-            ),
+            "can_edit_incoming_path_prefix": not self.is_playback_webhook_incoming_path_prefix_env_configured(),
+            "can_edit_local_path_prefix": not self.is_playback_webhook_local_path_prefix_env_configured(),
+            "can_edit_pre_thaw_next_episodes": not self.is_playback_webhook_pre_thaw_env_configured(),
         }
 
     def _ensure_metadata(self, db: Session) -> InstanceMetadata:
@@ -330,11 +361,11 @@ class InstanceConfigService:
         pre_thaw_next_episodes: int,
     ) -> InstanceMetadata:
         metadata = self._ensure_metadata(db)
-        if not env_var_is_set("PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX"):
+        if not self.is_playback_webhook_incoming_path_prefix_env_configured():
             metadata.playback_webhook_incoming_path_prefix = incoming_path_prefix
-        if not env_var_is_set("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX"):
+        if not self.is_playback_webhook_local_path_prefix_env_configured():
             metadata.playback_webhook_local_path_prefix = local_path_prefix
-        if not env_var_is_set("PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES"):
+        if not self.is_playback_webhook_pre_thaw_env_configured():
             metadata.playback_webhook_pre_thaw_next_episodes = max(
                 0, min(pre_thaw_next_episodes, 5)
             )

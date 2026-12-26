@@ -2,6 +2,7 @@
 
 import enum
 import json
+import logging
 import os
 import threading
 
@@ -27,6 +28,8 @@ from sqlalchemy.sql import func
 
 from app.constants import COLD_STORAGE_LOCATIONS_ID
 from app.database import Base
+
+logger = logging.getLogger(__name__)
 
 # Foreign key reference constants
 FILE_INVENTORY_ID_FK = "file_inventory.id"
@@ -139,6 +142,15 @@ class EncryptionManager:
         except InvalidToken:
             # If decryption fails, return as-is (might be unencrypted)
             return ciphertext
+
+    def decrypt_strict(self, ciphertext: str) -> str | None:
+        """Decrypt or return None when ciphertext is not valid for the active key(s)."""
+        if not ciphertext or not self._get_cipher():
+            return None
+        try:
+            return self._get_cipher().decrypt(ciphertext.encode()).decode()
+        except InvalidToken:
+            return None
 
     def can_decrypt_with_key(self, ciphertext: str, key_value: str) -> bool:
         """Test if a specific key can decrypt the given ciphertext."""
@@ -771,12 +783,14 @@ class InstanceMetadata(Base):
     @property
     def playback_webhook_token(self) -> str | None:
         """Decrypt and return the dedicated playback webhook token."""
-        if self.playback_webhook_token_encrypted:
-            try:
-                return encryption_manager.decrypt(self.playback_webhook_token_encrypted)
-            except InvalidToken:
-                return self.playback_webhook_token_encrypted
-        return None
+        if not self.playback_webhook_token_encrypted:
+            return None
+        decrypted = encryption_manager.decrypt_strict(self.playback_webhook_token_encrypted)
+        if decrypted is None:
+            logger.warning(
+                "Playback webhook token could not be decrypted; ignoring stored database value"
+            )
+        return decrypted
 
     @playback_webhook_token.setter
     def playback_webhook_token(self, value: str | None):
