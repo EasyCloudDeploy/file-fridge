@@ -1,10 +1,14 @@
-from pathlib import Path
-from unittest.mock import patch
-
+import errno
 import os
+from pathlib import Path
+
 import pytest
 
-from app.utils.safe_thaw_move import SafeThawMoveError, move_regular_file_to_hot_noclobber
+from app.utils.safe_thaw_move import (
+    SafeThawChecksumError,
+    SafeThawMoveError,
+    move_regular_file_to_hot_noclobber,
+)
 
 
 def _move(
@@ -160,3 +164,91 @@ def test_cross_filesystem_copy_uses_nofollow_fd_and_preserves_mode(tmp_path: Pat
     assert hot_dest.read_bytes() == b"copy-bytes"
     assert not cold_file.exists()
     assert (hot_dest.stat().st_mode & 0o777) == 0o600
+
+
+def _proc_fd_count() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.unit
+def test_no_fd_leak_on_hot_parent_rejection(tmp_path: Path):
+    hot_root = tmp_path / "hot"
+    hot_root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    cold_root = tmp_path / "cold"
+    cold_root.mkdir()
+
+    movies = hot_root / "movies"
+    movies.mkdir()
+    movies.rmdir()
+    movies.symlink_to(outside)
+
+    cold_file = cold_root / "movies" / "clip.mkv"
+    cold_file.parent.mkdir(parents=True)
+    cold_file.write_bytes(b"x")
+    hot_dest = hot_root / "movies" / "clip.mkv"
+
+    before = _proc_fd_count()
+    for _ in range(8):
+        with pytest.raises(SafeThawMoveError):
+            _move(source=cold_file, destination=hot_dest, hot_root=hot_root, cold_root=cold_root)
+    assert _proc_fd_count() == before
+
+
+@pytest.mark.unit
+def test_no_fd_leak_on_destination_create_failure(tmp_path: Path, monkeypatch):
+    hot_root = tmp_path / "hot"
+    hot_root.mkdir()
+    cold_root = tmp_path / "cold"
+    cold_root.mkdir()
+    cold_file = cold_root / "data.bin"
+    cold_file.write_bytes(b"payload")
+    hot_dest = hot_root / "data.bin"
+
+    monkeypatch.setattr("app.utils.safe_thaw_move._try_link_move", lambda *_a, **_k: False)
+
+    import app.utils.safe_thaw_move as stm
+
+    real_open = stm.os.open
+
+    def open_with_dest_failure(path, flags, *args, **kwargs):
+        if kwargs.get("dir_fd") is not None and flags & os.O_CREAT and flags & os.O_WRONLY:
+            raise OSError(errno.EEXIST, "File exists")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(stm.os, "open", open_with_dest_failure)
+
+    before = _proc_fd_count()
+    for _ in range(8):
+        with pytest.raises(OSError):
+            _move(source=cold_file, destination=hot_dest, hot_root=hot_root, cold_root=cold_root)
+    assert _proc_fd_count() == before
+    assert cold_file.exists()
+
+
+@pytest.mark.unit
+def test_verify_failure_preserves_cold_source(tmp_path: Path):
+    hot_root = tmp_path / "hot"
+    hot_root.mkdir()
+    cold_root = tmp_path / "cold"
+    cold_root.mkdir()
+    cold_file = cold_root / "keep.mkv"
+    cold_file.write_bytes(b"original")
+    hot_dest = hot_root / "keep.mkv"
+
+    def fail_verify(_hot: Path) -> None:
+        msg = "Checksum verification failed after thaw"
+        raise SafeThawChecksumError(msg)
+
+    with pytest.raises(SafeThawChecksumError):
+        move_regular_file_to_hot_noclobber(
+            source=cold_file,
+            destination=hot_dest,
+            hot_root=hot_root,
+            cold_root=cold_root,
+            verify_destination=fail_verify,
+        )
+
+    assert cold_file.read_bytes() == b"original"
+    assert not hot_dest.exists()

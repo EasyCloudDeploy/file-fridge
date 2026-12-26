@@ -52,7 +52,11 @@ from app.utils.cold_path_mapping import (
 )
 from app.utils.network_detection import check_atime_availability
 from app.utils.process_io import is_file_open_by_other_process
-from app.utils.safe_thaw_move import SafeThawMoveError, move_regular_file_to_hot_noclobber
+from app.utils.safe_thaw_move import (
+    SafeThawChecksumError,
+    SafeThawMoveError,
+    move_regular_file_to_hot_noclobber,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -885,32 +889,31 @@ class FileWorkflowService:
                         return result
 
                     checksum_before = checksum_verifier.calculate_checksum(local_cold_path)
+
+                    def verify_hot_destination(hot_file: Path) -> None:
+                        if not checksum_before:
+                            return
+                        checksum_after = checksum_verifier.calculate_checksum(hot_file)
+                        if checksum_after != checksum_before:
+                            logger.error(
+                                "Checksum mismatch after legacy thaw: %s... != %s...",
+                                checksum_before[:16],
+                                checksum_after[:16],
+                            )
+                            msg = "Checksum verification failed after thaw"
+                            raise SafeThawChecksumError(msg)
+
                     move_regular_file_to_hot_noclobber(
                         source=local_cold_path,
                         destination=hot_path,
                         hot_root=Path(path.source_path),
                         cold_root=Path(thaw_location.path),
                         progress_callback=progress_callback,
+                        verify_destination=verify_hot_destination if checksum_before else None,
                     )
-                    checksum_after = checksum_verifier.calculate_checksum(hot_path)
-                    if checksum_before and checksum_after and checksum_after != checksum_before:
-                        logger.error(
-                            "Checksum mismatch after legacy thaw: %s... != %s...",
-                            checksum_before[:16],
-                            checksum_after[:16],
-                        )
-                        with suppress(OSError):
-                            if hot_path.exists():
-                                hot_path.unlink()
-                        result["error"] = "Checksum verification failed after thaw"
-                        scan_progress_manager.complete_file_operation(
-                            path_id,
-                            operation_id,
-                            "move_to_hot",
-                            success=False,
-                            error=result["error"],
-                        )
-                        return result
+                    checksum_after = (
+                        checksum_verifier.calculate_checksum(hot_path) if checksum_before else None
+                    )
 
                     storage_location_id = (
                         inventory_entry.cold_storage_location_id if inventory_entry else None
@@ -952,6 +955,16 @@ class FileWorkflowService:
                     scan_progress_manager.update_file_progress(path_id, operation_id, file_size)
                     scan_progress_manager.complete_file_operation(
                         path_id, operation_id, "move_to_hot", success=True
+                    )
+                    return result
+                except SafeThawChecksumError as checksum_err:
+                    result["error"] = str(checksum_err)
+                    scan_progress_manager.complete_file_operation(
+                        path_id,
+                        operation_id,
+                        "move_to_hot",
+                        success=False,
+                        error=result["error"],
                     )
                     return result
                 except SafeThawMoveError as safe_err:

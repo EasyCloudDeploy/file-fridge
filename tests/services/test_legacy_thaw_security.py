@@ -174,10 +174,12 @@ def test_thaw_single_file_rejects_checksum_mismatch(
 
     file_inventory(str(cold_file), StorageType.COLD, FileStatus.ACTIVE)
 
-    checksum_calls = iter(["aaa-before", "bbb-after"])
+    def fake_checksum(path):
+        return "aaa-before" if Path(path).parent == cold_root else "bbb-after"
+
     mocker.patch(
         "app.services.file_workflow_service.checksum_verifier.calculate_checksum",
-        side_effect=lambda _p: next(checksum_calls),
+        side_effect=fake_checksum,
     )
 
     service = FileWorkflowService()
@@ -186,3 +188,5 @@ def test_thaw_single_file_rejects_checksum_mismatch(
     assert result["success"] is False
     assert "Checksum" in (result.get("error") or "")
     assert not hot_target.exists()
+    assert cold_file.exists()
+    assert cold_file.read_bytes() == b"payload"
