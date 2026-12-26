@@ -1,5 +1,6 @@
 """API and auth tests for UI-managed playback webhook settings."""
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -68,6 +69,20 @@ def db_playback_token(db_session: Session):
     return token
 
 
+@pytest.fixture
+def clear_playback_webhook_token_config(monkeypatch):
+    monkeypatch.delenv("PLAYBACK_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.setattr(settings, "playback_webhook_token", None)
+
+
+@pytest.fixture
+def clear_playback_path_prefix_config(monkeypatch):
+    monkeypatch.delenv("PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX", raising=False)
+    monkeypatch.delenv("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX", raising=False)
+    monkeypatch.setattr(settings, "playback_webhook_incoming_path_prefix", None)
+    monkeypatch.setattr(settings, "playback_webhook_local_path_prefix", None)
+
+
 @pytest.mark.unit
 class TestPlaybackWebhookSettingsApi:
     def test_get_never_returns_plaintext_token(self, notifier_client, db_playback_token):
@@ -84,14 +99,15 @@ class TestPlaybackWebhookSettingsApi:
         response = viewer_client.get("/api/v1/settings/playback-webhook")
         assert response.status_code == 403
 
-    def test_rotate_returns_token_once_with_no_store(self, notifier_client, monkeypatch):
-        monkeypatch.delenv("PLAYBACK_WEBHOOK_TOKEN", raising=False)
-        settings.playback_webhook_token = None
+    def test_rotate_returns_token_once_with_no_store(
+        self, notifier_client, clear_playback_webhook_token_config
+    ):
         response = notifier_client.post("/api/v1/settings/playback-webhook/token/rotate")
         assert response.status_code == 200
         assert response.headers.get("cache-control") == "no-store"
         token = response.json()["token"]
-        assert token and len(token) > 20
+        assert token
+        assert len(token) > 20
 
         get_resp = notifier_client.get("/api/v1/settings/playback-webhook")
         assert token not in get_resp.text
@@ -103,10 +119,12 @@ class TestPlaybackWebhookSettingsApi:
         assert "PLAYBACK_WEBHOOK_TOKEN" in response.json()["detail"]
 
     def test_delete_clears_db_token(
-        self, notifier_client, db_session, db_playback_token, monkeypatch
+        self,
+        notifier_client,
+        db_session,
+        db_playback_token,
+        clear_playback_webhook_token_config,
     ):
-        monkeypatch.delenv("PLAYBACK_WEBHOOK_TOKEN", raising=False)
-        settings.playback_webhook_token = None
         response = notifier_client.delete("/api/v1/settings/playback-webhook/token")
         assert response.status_code == 200
         assert instance_config_service.get_playback_webhook_token(db_session) is None
@@ -136,10 +154,10 @@ class TestPlaybackWebhookSettingsApi:
 
 @pytest.mark.unit
 class TestPlaybackWebhookDbTokenAuth:
-    def test_query_token_auth(self, client: TestClient, db_playback_token, monkeypatch):
-        monkeypatch.delenv("PLAYBACK_WEBHOOK_TOKEN", raising=False)
-        settings.playback_webhook_token = None
-        cold_dir = __import__("pathlib").Path("/tmp/ff_test_cold")
+    def test_query_token_auth(
+        self, client: TestClient, db_playback_token, clear_playback_webhook_token_config
+    ):
+        cold_dir = Path("/tmp/ff_test_cold")
         cold_dir.mkdir(exist_ok=True, parents=True)
         cold_file = cold_dir / "movie.mkv"
         cold_file.write_bytes(b"x")
@@ -156,9 +174,9 @@ class TestPlaybackWebhookDbTokenAuth:
             )
         assert response.status_code in (200, 202)
 
-    def test_header_token_auth(self, client: TestClient, db_playback_token, monkeypatch):
-        monkeypatch.delenv("PLAYBACK_WEBHOOK_TOKEN", raising=False)
-        settings.playback_webhook_token = None
+    def test_header_token_auth(
+        self, client: TestClient, db_playback_token, clear_playback_webhook_token_config
+    ):
         with patch.object(playback_thaw_queue, "enqueue", return_value=([], [], [])):
             response = client.post(
                 "/api/v1/webhooks/playback",
@@ -169,7 +187,7 @@ class TestPlaybackWebhookDbTokenAuth:
 
     def test_env_token_overrides_db(self, client: TestClient, db_playback_token, monkeypatch):
         monkeypatch.setenv("PLAYBACK_WEBHOOK_TOKEN", "env-override-token")
-        settings.playback_webhook_token = "env-override-token"
+        monkeypatch.setattr(settings, "playback_webhook_token", "env-override-token")
         with patch.object(playback_thaw_queue, "enqueue", return_value=([], [], [])):
             ok = client.post(
                 "/api/v1/webhooks/playback?token=env-override-token",
@@ -212,16 +230,10 @@ def test_live_path_prefix_from_db_without_restart(
     client: TestClient,
     notifier_client,
     db_playback_token,
-    monkeypatch,
+    clear_playback_webhook_token_config,
+    clear_playback_path_prefix_config,
     live_playback_path_setup,
 ):
-    monkeypatch.delenv("PLAYBACK_WEBHOOK_TOKEN", raising=False)
-    monkeypatch.delenv("PLAYBACK_WEBHOOK_INCOMING_PATH_PREFIX", raising=False)
-    monkeypatch.delenv("PLAYBACK_WEBHOOK_LOCAL_PATH_PREFIX", raising=False)
-    settings.playback_webhook_token = None
-    settings.playback_webhook_incoming_path_prefix = None
-    settings.playback_webhook_local_path_prefix = None
-
     cold_dir, cold_file = live_playback_path_setup
     incoming = "/plex/container"
     notifier_client.put(

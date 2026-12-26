@@ -403,10 +403,12 @@
                         <h6 class="alert-heading"><i class="bi bi-shield-check me-2"></i>Token (shown once)</h6>
                         <p class="small mb-2">Copy this token now. It will not be shown again.</p>
                         <div class="input-group mb-2">
+                            <label for="playback-webhook-token-value" class="visually-hidden">Generated playback webhook token</label>
                             <input type="text" class="form-control font-monospace small" id="playback-webhook-token-value" readonly>
                             <button type="button" class="btn btn-outline-secondary" id="playback-webhook-copy-token-btn">Copy Token</button>
                         </div>
                         <div class="input-group">
+                            <label for="playback-webhook-plex-url" class="visually-hidden">Plex webhook URL including token</label>
                             <input type="text" class="form-control font-monospace small" id="playback-webhook-plex-url" readonly>
                             <button type="button" class="btn btn-outline-secondary" id="playback-webhook-copy-plex-url-btn">Copy Plex Webhook URL</button>
                         </div>
@@ -448,7 +450,7 @@
                                     <i class="bi bi-check-circle me-2"></i>Save Playback Settings
                                 </span>
                                 <span id="save-playback-webhook-spinner" class="d-none">
-                                    <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                                    <output class="spinner-border spinner-border-sm me-2 d-inline-block" aria-live="polite" aria-label="Saving playback webhook settings"></output>
                                     Saving...
                                 </span>
                             </button>
