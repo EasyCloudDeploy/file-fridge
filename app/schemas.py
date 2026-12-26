@@ -2,7 +2,7 @@
 
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, List, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl, TypeAdapter, validator
 
@@ -39,10 +39,10 @@ class CriteriaCreate(CriteriaBase):
 class CriteriaUpdate(BaseModel):
     """Schema for updating criteria."""
 
-    criterion_type: CriterionType | None = None
-    operator: Operator | None = None
-    value: str | None = None
-    enabled: bool | None = None
+    criterion_type: Optional[CriterionType] = None
+    operator: Optional[Operator] = None
+    value: Optional[str] = None
+    enabled: Optional[bool] = None
 
 
 class Criteria(CriteriaBase):
@@ -67,7 +67,7 @@ class ColdStorageLocationBase(BaseModel):
     operation_mode: OperationType = Field(
         OperationType.MOVE, description="Operation mode used when freezing files to this location"
     )
-    backend_config: dict | None = Field(
+    backend_config: Optional[dict] = Field(
         None, description="Backend-specific configuration. Secrets are stored encrypted."
     )
     caution_threshold_percent: int = Field(
@@ -107,57 +107,57 @@ class ColdStorageLocationCreate(ColdStorageLocationBase):
 class ColdStorageLocationUpdate(BaseModel):
     """Schema for updating cold storage location."""
 
-    name: str | None = Field(None, min_length=1, max_length=255)
-    path: str | None = Field(None, min_length=1)
-    backend_type: ColdStorageBackendType | None = None
-    operation_mode: OperationType | None = None
-    backend_config: dict | None = None
-    caution_threshold_percent: int | None = Field(None, ge=0, le=100)
-    critical_threshold_percent: int | None = Field(None, ge=0, le=100)
-    is_encrypted: bool | None = None
-    allow_offline: bool | None = None
-    paused: bool | None = None
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
+    path: Optional[str] = Field(None, min_length=1)
+    backend_type: Optional[ColdStorageBackendType] = None
+    operation_mode: Optional[OperationType] = None
+    backend_config: Optional[dict] = None
+    caution_threshold_percent: Optional[int] = Field(None, ge=0, le=100)
+    critical_threshold_percent: Optional[int] = Field(None, ge=0, le=100)
+    is_encrypted: Optional[bool] = None
+    allow_offline: Optional[bool] = None
+    paused: Optional[bool] = None
 
 
 class FilterCriteria(BaseModel):
     """Schema for filtering file inventory."""
 
-    path_id: int | None = None
-    storage_type: StorageType | None = None
-    file_status: str | None = None
-    search: str | None = None
-    extension: str | None = None
-    mime_type: str | None = None
-    has_checksum: bool | None = None
-    tag_id_list: list[int] | None = None
-    is_pinned: bool | None = None
-    min_size: int | None = None
-    max_size: int | None = None
-    min_mtime: datetime | None = None
-    max_mtime: datetime | None = None
-    storage_location_id: int | None = None
-    remote_peer_id: int | None = None
-    remote_only: bool | None = None
-    local_only: bool | None = None
+    path_id: Optional[int] = None
+    storage_type: Optional[StorageType] = None
+    file_status: Optional[str] = None
+    search: Optional[str] = None
+    extension: Optional[str] = None
+    mime_type: Optional[str] = None
+    has_checksum: Optional[bool] = None
+    tag_id_list: Optional[List[int]] = None
+    is_pinned: Optional[bool] = None
+    min_size: Optional[int] = None
+    max_size: Optional[int] = None
+    min_mtime: Optional[datetime] = None
+    max_mtime: Optional[datetime] = None
+    storage_location_id: Optional[int] = None
+    remote_peer_id: Optional[int] = None
+    remote_only: Optional[bool] = None
+    local_only: Optional[bool] = None
 
 
 class ColdStorageLocation(ColdStorageLocationBase):
     """Schema for cold storage location response."""
 
     id: int
-    backend_status: dict | None = None
-    backend_capabilities: dict | None = None
-    local_drive_identifier: str | None = None
-    local_drive_label: str | None = None
-    local_drive_mount_path: str | None = None
+    backend_status: Optional[dict] = None
+    backend_capabilities: Optional[dict] = None
+    local_drive_identifier: Optional[str] = None
+    local_drive_label: Optional[str] = None
+    local_drive_mount_path: Optional[str] = None
     local_drive_is_removable: bool = False
     local_drive_is_connected: bool = True
-    local_drive_last_seen_at: datetime | None = None
+    local_drive_last_seen_at: Optional[datetime] = None
     allow_offline: bool = False
     encryption_status: EncryptionStatus
-    permissions_error: str | None = None
+    permissions_error: Optional[str] = None
     created_at: datetime
-    updated_at: datetime | None = None
+    updated_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -183,15 +183,15 @@ class MonitoredPathBase(BaseModel):
     max_concurrent_migrations: int = Field(
         3, ge=1, description="Maximum number of concurrent file migrations"
     )
-    error_message: str | None = None  # Error state message
-    last_scan_at: datetime | None = None  # When the last scan finished
-    last_scan_status: ScanStatus | None = None  # Status of the last scan
+    error_message: Optional[str] = None  # Error state message
+    last_scan_at: Optional[datetime] = None  # When the last scan finished
+    last_scan_status: Optional[ScanStatus] = None  # Status of the last scan
 
 
 class MonitoredPathCreate(MonitoredPathBase):
     """Schema for creating monitored path."""
 
-    storage_location_ids: list[int] = Field(
+    storage_location_ids: List[int] = Field(
         ..., min_items=1, description="List of cold storage location IDs (at least one required)"
     )
 
@@ -199,14 +199,14 @@ class MonitoredPathCreate(MonitoredPathBase):
 class MonitoredPathUpdate(BaseModel):
     """Schema for updating monitored path."""
 
-    name: str | None = Field(None, min_length=1, max_length=255)
-    source_path: str | None = Field(None, min_length=1)
-    operation_type: OperationType | None = None
-    check_interval_seconds: int | None = Field(None, ge=60)
-    enabled: bool | None = None
-    prevent_indexing: bool | None = None
-    max_concurrent_migrations: int | None = Field(None, ge=1)
-    storage_location_ids: list[int] | None = Field(
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
+    source_path: Optional[str] = Field(None, min_length=1)
+    operation_type: Optional[OperationType] = None
+    check_interval_seconds: Optional[int] = Field(None, ge=60)
+    enabled: Optional[bool] = None
+    prevent_indexing: Optional[bool] = None
+    max_concurrent_migrations: Optional[int] = Field(None, ge=1)
+    storage_location_ids: Optional[List[int]] = Field(
         None, min_items=1, description="List of cold storage location IDs"
     )
 
@@ -215,12 +215,12 @@ class MonitoredPath(MonitoredPathBase):
     """Schema for monitored path response."""
 
     id: int
-    permissions_error: str | None = None  # Set when read/write permissions are denied
+    permissions_error: Optional[str] = None  # Set when read/write permissions are denied
     created_at: datetime
-    updated_at: datetime | None = None
-    criteria: list[Criteria] = []
-    file_inventory: list["FileInventory"] = []
-    storage_locations: list[ColdStorageLocation] = []
+    updated_at: Optional[datetime] = None
+    criteria: List[Criteria] = []
+    file_inventory: List["FileInventory"] = []
+    storage_locations: List[ColdStorageLocation] = []
 
     class Config:
         from_attributes = True
@@ -230,14 +230,14 @@ class MonitoredPathSummary(MonitoredPathBase):
     """Schema for monitored path summary response."""
 
     id: int
-    permissions_error: str | None = None  # Set when read/write permissions are denied
+    permissions_error: Optional[str] = None  # Set when read/write permissions are denied
     created_at: datetime
-    updated_at: datetime | None = None
+    updated_at: Optional[datetime] = None
     file_count: int
     hot_file_count: int
     cold_file_count: int
-    is_path_present: bool | None = None
-    storage_locations: list[ColdStorageLocation] = []
+    is_path_present: Optional[bool] = None
+    storage_locations: List[ColdStorageLocation] = []
 
     class Config:
         from_attributes = True
@@ -248,9 +248,9 @@ class PathScanErrors(BaseModel):
 
     path_id: int
     path_name: str
-    last_scan_at: datetime | None = None
-    last_scan_status: ScanStatus | None = None
-    last_scan_error_log: str | None = None
+    last_scan_at: Optional[datetime] = None
+    last_scan_status: Optional[ScanStatus] = None
+    last_scan_error_log: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -263,7 +263,7 @@ class FileRecordBase(BaseModel):
     cold_storage_path: str
     file_size: int
     operation_type: OperationType
-    criteria_matched: str | None = None
+    criteria_matched: Optional[str] = None
 
 
 class FileRecord(FileRecordBase):
@@ -284,11 +284,11 @@ class FileInventoryBase(BaseModel):
     storage_type: StorageType
     file_size: int
     file_mtime: datetime
-    file_atime: datetime | None = None
-    file_ctime: datetime | None = None
-    checksum: str | None = None
-    file_extension: str | None = None
-    mime_type: str | None = None
+    file_atime: Optional[datetime] = None
+    file_ctime: Optional[datetime] = None
+    checksum: Optional[str] = None
+    file_extension: Optional[str] = None
+    mime_type: Optional[str] = None
     status: FileStatus = FileStatus.ACTIVE
     is_encrypted: bool = False
     is_shareable: bool = True
@@ -303,14 +303,14 @@ class FileInventoryCreate(FileInventoryBase):
 class FileInventoryUpdate(BaseModel):
     """Schema for updating file inventory entry."""
 
-    file_size: int | None = None
-    file_mtime: datetime | None = None
-    file_atime: datetime | None = None
-    file_ctime: datetime | None = None
-    checksum: str | None = None
-    file_extension: str | None = None
-    mime_type: str | None = None
-    status: FileStatus | None = None
+    file_size: Optional[int] = None
+    file_mtime: Optional[datetime] = None
+    file_atime: Optional[datetime] = None
+    file_ctime: Optional[datetime] = None
+    checksum: Optional[str] = None
+    file_extension: Optional[str] = None
+    mime_type: Optional[str] = None
+    status: Optional[FileStatus] = None
 
 
 class FileInventory(FileInventoryBase):
@@ -320,10 +320,10 @@ class FileInventory(FileInventoryBase):
     path_id: int
     last_seen: datetime
     created_at: datetime
-    tags: list["FileTagResponse"] = []
+    tags: List["FileTagResponse"] = []
     is_remote: bool = False
-    remote_peer_id: int | None = None
-    remote_peer_name: str | None = None
+    remote_peer_id: Optional[int] = None
+    remote_peer_name: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -353,7 +353,7 @@ class Statistics(BaseModel):
     total_files_hot: int
     total_files_cold: int
     files_by_path: dict
-    recent_activity: list[FileRecord]
+    recent_activity: List[FileRecord]
 
 
 class FileInventoryStats(BaseModel):
@@ -409,7 +409,7 @@ class ScanResult(BaseModel):
     path_id: int
     files_found: int
     files_moved: int
-    errors: list[str] = []
+    errors: List[str] = []
 
 
 class StorageStats(BaseModel):
@@ -419,14 +419,14 @@ class StorageStats(BaseModel):
     total_bytes: int
     used_bytes: int
     free_bytes: int
-    app_used_bytes: int | None = None
-    error: str | None = None
+    app_used_bytes: Optional[int] = None
+    error: Optional[str] = None
 
 
 class PaginatedFileInventory(BaseModel):
     """Paginated file inventory response."""
 
-    items: list["FileInventory"]
+    items: List["FileInventory"]
     total: int
     page: int
     page_size: int
@@ -435,7 +435,7 @@ class PaginatedFileInventory(BaseModel):
     has_prev: bool
 
 
-def validate_hex_color(value: str | None) -> str | None:
+def validate_hex_color(value: Optional[str]) -> Optional[str]:
     """Validate that the string is a valid hex color code to prevent XSS."""
     if value is None:
         return value
@@ -449,8 +449,8 @@ class TagCreate(BaseModel):
     """Schema for creating a new tag."""
 
     name: str
-    description: str | None = None
-    color: str | None = None
+    description: Optional[str] = None
+    color: Optional[str] = None
 
     @validator("color")
     def _validate_color(cls, v):
@@ -460,9 +460,9 @@ class TagCreate(BaseModel):
 class TagUpdate(BaseModel):
     """Schema for updating a tag."""
 
-    name: str | None = None
-    description: str | None = None
-    color: str | None = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+    color: Optional[str] = None
 
     @validator("color")
     def _validate_color(cls, v):
@@ -474,8 +474,8 @@ class Tag(BaseModel):
 
     id: int
     name: str
-    description: str | None = None
-    color: str | None = None
+    description: Optional[str] = None
+    color: Optional[str] = None
     created_at: datetime
 
     class Config:
@@ -492,7 +492,7 @@ class FileTagCreate(BaseModel):
     """Schema for adding a tag to a file."""
 
     tag_id: int
-    tagged_by: str | None = None
+    tagged_by: Optional[str] = None
 
 
 class FileTagResponse(BaseModel):
@@ -502,7 +502,7 @@ class FileTagResponse(BaseModel):
     file_id: int
     tag: Tag
     tagged_at: datetime
-    tagged_by: str | None = None
+    tagged_by: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -522,11 +522,11 @@ class TagRuleCreate(BaseModel):
 class TagRuleUpdate(BaseModel):
     """Schema for updating a tag rule."""
 
-    criterion_type: TagRuleCriterionType | None = None
-    operator: Operator | None = None
-    value: str | None = None
-    enabled: bool | None = None
-    priority: int | None = None
+    criterion_type: Optional[TagRuleCriterionType] = None
+    operator: Optional[Operator] = None
+    value: Optional[str] = None
+    enabled: Optional[bool] = None
+    priority: Optional[int] = None
 
 
 class TagRule(BaseModel):
@@ -541,7 +541,7 @@ class TagRule(BaseModel):
     enabled: bool
     priority: int
     created_at: datetime
-    updated_at: datetime | None = None
+    updated_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -559,22 +559,22 @@ class NotifierBase(BaseModel):
     type: NotifierType = Field(..., description="Type of notifier (EMAIL or GENERIC_WEBHOOK)")
     address: str = Field(..., min_length=1, description="Email address or webhook URL")
     enabled: bool = Field(True, description="Whether this notifier is active")
-    subscribed_events: list[str] = Field(
+    subscribed_events: List[str] = Field(
         default_factory=list,
         description="List of event types to subscribe to (SCAN_COMPLETED, PATH_CREATED, etc.)",
     )
 
     # SMTP settings (required for email notifiers, ignored for webhooks)
-    smtp_host: str | None = Field(
+    smtp_host: Optional[str] = Field(
         None, description="SMTP server hostname (required for EMAIL type)"
     )
-    smtp_port: int | None = Field(587, description="SMTP server port (default: 587)")
-    smtp_user: str | None = Field(None, description="SMTP username for authentication")
-    smtp_password: str | None = Field(None, description="SMTP password for authentication")
-    smtp_sender: str | None = Field(
+    smtp_port: Optional[int] = Field(587, description="SMTP server port (default: 587)")
+    smtp_user: Optional[str] = Field(None, description="SMTP username for authentication")
+    smtp_password: Optional[str] = Field(None, description="SMTP password for authentication")
+    smtp_sender: Optional[str] = Field(
         None, description="From address for emails (required for EMAIL type)"
     )
-    smtp_use_tls: bool | None = Field(True, description="Use TLS encryption (default: True)")
+    smtp_use_tls: Optional[bool] = Field(True, description="Use TLS encryption (default: True)")
 
     @validator("address")
     @classmethod
@@ -634,19 +634,19 @@ class NotifierCreate(NotifierBase):
 class NotifierUpdate(BaseModel):
     """Schema for updating a notifier."""
 
-    name: str | None = Field(None, min_length=1, max_length=255)
-    type: NotifierType | None = None
-    address: str | None = Field(None, min_length=1)
-    enabled: bool | None = None
-    subscribed_events: list[str] | None = None
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
+    type: Optional[NotifierType] = None
+    address: Optional[str] = Field(None, min_length=1)
+    enabled: Optional[bool] = None
+    subscribed_events: Optional[List[str]] = None
 
     # SMTP settings (optional for updates)
-    smtp_host: str | None = None
-    smtp_port: int | None = None
-    smtp_user: str | None = None
-    smtp_password: str | None = None
-    smtp_sender: str | None = None
-    smtp_use_tls: bool | None = None
+    smtp_host: Optional[str] = None
+    smtp_port: Optional[int] = None
+    smtp_user: Optional[str] = None
+    smtp_password: Optional[str] = None
+    smtp_sender: Optional[str] = None
+    smtp_use_tls: Optional[bool] = None
 
     @validator("subscribed_events")
     @classmethod
@@ -671,7 +671,7 @@ class Notifier(NotifierBase):
 
     id: int
     created_at: datetime
-    updated_at: datetime | None = None
+    updated_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -705,7 +705,7 @@ class NotificationDispatch(BaseModel):
     notification_id: int
     notifier_id: int
     status: DispatchStatus
-    details: str | None = None
+    details: Optional[str] = None
     timestamp: datetime
 
     class Config:
@@ -715,7 +715,7 @@ class NotificationDispatch(BaseModel):
 class NotificationWithDispatches(Notification):
     """Schema for notification with dispatch history."""
 
-    dispatches: list[NotificationDispatch] = []
+    dispatches: List[NotificationDispatch] = []
 
     class Config:
         from_attributes = True
@@ -735,13 +735,13 @@ class TestNotifierResponse(BaseModel):
 class BulkFileActionRequest(BaseModel):
     """Request for bulk file operations (thaw, pin, unpin)."""
 
-    file_ids: list[int] = Field(..., min_length=1, description="List of file inventory IDs")
+    file_ids: List[int] = Field(..., min_length=1, description="List of file inventory IDs")
 
 
 class BulkFreezeRequest(BaseModel):
     """Request for bulk freeze operation."""
 
-    file_ids: list[int] = Field(..., min_length=1, description="List of file inventory IDs")
+    file_ids: List[int] = Field(..., min_length=1, description="List of file inventory IDs")
     storage_location_id: int = Field(..., description="Target cold storage location ID")
     pin: bool = Field(False, description="Pin files after freezing")
 
@@ -749,7 +749,7 @@ class BulkFreezeRequest(BaseModel):
 class BulkRelocateRequest(BaseModel):
     """Request for bulk relocate operation."""
 
-    file_ids: list[int] = Field(..., min_length=1, description="List of file inventory IDs")
+    file_ids: List[int] = Field(..., min_length=1, description="List of file inventory IDs")
     target_storage_location_id: int = Field(..., description="Target cold storage location ID")
 
 
@@ -762,14 +762,14 @@ class ShareToggleRequest(BaseModel):
 class BulkShareToggleRequest(BaseModel):
     """Request for bulk shareability updates."""
 
-    file_ids: list[int] = Field(..., min_length=1, description="List of file inventory IDs")
+    file_ids: List[int] = Field(..., min_length=1, description="List of file inventory IDs")
     is_shareable: bool = Field(..., description="Whether files should be shareable to peers")
 
 
 class BulkTagRequest(BaseModel):
     """Request for bulk tag operations."""
 
-    file_ids: list[int] = Field(..., min_length=1, description="List of file inventory IDs")
+    file_ids: List[int] = Field(..., min_length=1, description="List of file inventory IDs")
     tag_id: int = Field(..., description="Tag ID to add or remove")
 
 
@@ -778,7 +778,7 @@ class BulkActionResult(BaseModel):
 
     file_id: int
     success: bool
-    message: str | None = None
+    message: Optional[str] = None
 
 
 class PlaybackWebhookResponse(BaseModel):
@@ -808,7 +808,7 @@ class BulkActionResponse(BaseModel):
     total: int
     successful: int
     failed: int
-    results: list[BulkActionResult]
+    results: List[BulkActionResult]
 
 
 # Authentication Schemas
@@ -834,7 +834,7 @@ class UserOut(BaseModel):
     id: int
     username: str
     is_active: bool
-    roles: list[str]
+    roles: List[str]
     created_at: datetime
 
     class Config:
@@ -851,7 +851,7 @@ class Token(BaseModel):
 class TokenCreate(BaseModel):
     """Schema for creating a manual API token."""
 
-    expires_days: int | None = Field(
+    expires_days: Optional[int] = Field(
         None, description="Token expiration in days (None = default, 0 = no expiration)"
     )
 
@@ -889,42 +889,42 @@ class P2PNetworkConfigBase(BaseModel):
 
 
 class P2PNetworkConfigCreate(P2PNetworkConfigBase):
-    psk: str | None = Field(None, min_length=8, max_length=512)
+    psk: Optional[str] = Field(None, min_length=8, max_length=512)
 
 
 class P2PNetworkConfigUpdate(BaseModel):
-    network_name: str | None = Field(None, min_length=1, max_length=255)
-    listen_host: str | None = Field(None, min_length=1, max_length=255)
-    listen_port: int | None = Field(None, ge=1, le=65535)
-    enabled: bool | None = None
-    psk: str | None = Field(None, min_length=8, max_length=512)
+    network_name: Optional[str] = Field(None, min_length=1, max_length=255)
+    listen_host: Optional[str] = Field(None, min_length=1, max_length=255)
+    listen_port: Optional[int] = Field(None, ge=1, le=65535)
+    enabled: Optional[bool] = None
+    psk: Optional[str] = Field(None, min_length=8, max_length=512)
 
 
 class P2PNetworkConfigResponse(P2PNetworkConfigBase):
     id: int
     created_at: datetime
-    updated_at: datetime | None = None
+    updated_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
 
 
 class P2PNetworkConfigSetupResponse(P2PNetworkConfigResponse):
-    setup_psk: str | None = None
+    setup_psk: Optional[str] = None
 
 
 class P2PPeerJoinRequest(BaseModel):
     host: str = Field(..., min_length=1, max_length=255)
     port: int = Field(..., ge=1, le=65535)
     psk: str = Field(..., min_length=8, max_length=512)
-    peer_name: str | None = Field(None, min_length=1, max_length=255)
+    peer_name: Optional[str] = Field(None, min_length=1, max_length=255)
 
 
 class P2PManifestPushRequest(BaseModel):
     host: str = Field(..., min_length=1, max_length=255)
     port: int = Field(..., ge=1, le=65535)
-    peer_name: str | None = Field(None, min_length=1, max_length=255)
-    files: list[dict[str, Any]] = Field(default_factory=list)
+    peer_name: Optional[str] = Field(None, min_length=1, max_length=255)
+    files: List[dict[str, Any]] = Field(default_factory=list)
 
 
 class P2PPeerResponse(BaseModel):
@@ -934,9 +934,9 @@ class P2PPeerResponse(BaseModel):
     host: str
     port: int
     status: P2PPeerStatus
-    last_seen_at: datetime | None = None
+    last_seen_at: Optional[datetime] = None
     created_at: datetime
-    updated_at: datetime | None = None
+    updated_at: Optional[datetime] = None
     file_count: int = 0
 
     class Config:
@@ -947,17 +947,17 @@ class P2PRemoteFileCacheResponse(BaseModel):
     id: int
     peer_id: int
     remote_file_id: str
-    path_id: int | None = None
+    path_id: Optional[int] = None
     file_path: str
     display_file_path: str
-    relative_path: str | None = None
+    relative_path: Optional[str] = None
     storage_type: StorageType
     file_size: int
-    file_mtime: datetime | None = None
-    checksum: str | None = None
-    mime_type: str | None = None
-    file_extension: str | None = None
-    path_name: str | None = None
+    file_mtime: Optional[datetime] = None
+    checksum: Optional[str] = None
+    mime_type: Optional[str] = None
+    file_extension: Optional[str] = None
+    path_name: Optional[str] = None
     last_announced_at: datetime
 
     class Config:
@@ -982,7 +982,7 @@ class P2PNetworkPskResponse(BaseModel):
 
 
 class P2PCurrentPskResponse(BaseModel):
-    psk: str | None = None
+    psk: Optional[str] = None
     available: bool
 
 
@@ -992,12 +992,12 @@ class P2PPskAcceptRequest(BaseModel):
 
 class P2PPskRotationResponse(BaseModel):
     psk: str
-    updated_peers: list[str]
-    offline_peers: list[str]
+    updated_peers: List[str]
+    offline_peers: List[str]
 
 
 class P2PPullRequest(BaseModel):
-    remote_file_cache_ids: list[int] = Field(..., min_length=1)
+    remote_file_cache_ids: List[int] = Field(..., min_length=1)
     local_path_id: int = Field(..., ge=1)
 
 
@@ -1015,8 +1015,8 @@ class P2PPullErrorItem(BaseModel):
 class P2PPullResponse(BaseModel):
     pulled: int
     failed: int
-    results: list[P2PPullResultItem]
-    errors: list[P2PPullErrorItem]
+    results: List[P2PPullResultItem]
+    errors: List[P2PPullErrorItem]
 
 
 class RelocationTaskBase(BaseModel):
@@ -1032,9 +1032,9 @@ class RelocationTaskBase(BaseModel):
     status: str
     bytes_total: int
     bytes_transferred: int
-    error_message: str | None = None
-    new_file_path: str | None = None
-    destination_path: str | None = None
+    error_message: Optional[str] = None
+    new_file_path: Optional[str] = None
+    destination_path: Optional[str] = None
     percent_complete: float = 0.0
 
     model_config = ConfigDict(from_attributes=True)
@@ -1043,10 +1043,10 @@ class RelocationTaskBase(BaseModel):
 class RelocationTaskOut(RelocationTaskBase):
     """Schema for outgoing relocation task data."""
 
-    id: int | None = None
+    id: Optional[int] = None
     created_at: datetime
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
 
 
 class FreezingFileSchema(BaseModel):
@@ -1054,7 +1054,7 @@ class FreezingFileSchema(BaseModel):
 
     inventory_id: int
     file_path: str
-    destination_path: str | None = None
+    destination_path: Optional[str] = None
     operation_type: str
     source_label: str
     target_label: str
@@ -1062,9 +1062,9 @@ class FreezingFileSchema(BaseModel):
     transferred_bytes: int = 0
     total_bytes: int = 0
     transfer_rate_bytes_per_sec: int = 0
-    eta_seconds: int | None = None
+    eta_seconds: Optional[int] = None
     percent_complete: int = 0
-    error_message: str | None = None
+    error_message: Optional[str] = None
 
 
 class ConflictCheckRequest(BaseModel):
@@ -1073,16 +1073,16 @@ class ConflictCheckRequest(BaseModel):
     relative_path: str
     remote_path_id: int
     storage_type: StorageType
-    source_checksum: str | None = None  # For COMPARE mode
+    source_checksum: Optional[str] = None  # For COMPARE mode
 
 
 class ConflictCheckResponse(BaseModel):
     """Response indicating if a file conflict exists."""
 
     exists: bool
-    file_size: int | None = None
-    checksum: str | None = None
-    modified_time: datetime | None = None
+    file_size: Optional[int] = None
+    checksum: Optional[str] = None
+    modified_time: Optional[datetime] = None
     conflict: bool  # True if exists and checksums differ (or no checksum to compare)
 
 
@@ -1094,15 +1094,15 @@ class RemoteFileListItem(BaseModel):
     relative_path: str
     file_size: int
     storage_type: str
-    file_mtime: float | None = None
-    checksum: str | None = None
+    file_mtime: Optional[float] = None
+    checksum: Optional[str] = None
 
 
 class RemoteFileListResponse(BaseModel):
     """Response for browsing files on a remote instance."""
 
     path_name: str
-    files: list[RemoteFileListItem]
+    files: List[RemoteFileListItem]
     total_count: int
 
 
@@ -1165,7 +1165,7 @@ class BrowserItem(BaseModel):
     is_dir: bool = Field(..., description="Whether this is a directory")
     size: int = Field(0, description="File size in bytes (0 for directories)")
     modified: float = Field(..., description="Last modified timestamp")
-    inventory_status: str | None = Field(
+    inventory_status: Optional[str] = Field(
         None, description="Inventory status: 'HOT', 'COLD', or None if not tracked"
     )
 
@@ -1177,7 +1177,7 @@ class BrowserResponse(BaseModel):
     total_items: int = Field(..., description="Total number of items in current directory")
     total_files: int = Field(0, description="Number of files in current directory")
     total_dirs: int = Field(0, description="Number of directories in current directory")
-    items: list[BrowserItem] = Field(default_factory=list, description="List of items in directory")
+    items: List[BrowserItem] = Field(default_factory=list, description="List of items in directory")
 
 
 # ========================================
@@ -1188,27 +1188,20 @@ class BrowserResponse(BaseModel):
 class SMTPSettingsUpdate(BaseModel):
     """Schema to update global SMTP settings."""
 
-    smtp_host: str | None = Field(None, description="SMTP server hostname")
-    smtp_port: int | None = Field(587, description="SMTP server port")
-    smtp_user: str | None = Field(None, description="SMTP username")
-    smtp_password: str | None = Field(None, description="SMTP password")
-    smtp_sender: str | None = Field(None, description="SMTP sender address")
-    smtp_use_tls: bool | None = Field(True, description="Use TLS encryption")
+    smtp_host: Optional[str] = Field(None, description="SMTP server hostname")
+    smtp_port: Optional[int] = Field(587, description="SMTP server port")
+    smtp_user: Optional[str] = Field(None, description="SMTP username")
+    smtp_password: Optional[str] = Field(None, description="SMTP password")
+    smtp_sender: Optional[str] = Field(None, description="SMTP sender address")
+    smtp_use_tls: Optional[bool] = Field(True, description="Use TLS encryption")
 
 
 class PlaybackWebhookSettingsUpdate(BaseModel):
     """Update playback webhook path mapping and pre-thaw behavior."""
 
-    incoming_path_prefix: str | None = None
-    local_path_prefix: str | None = None
+    incoming_path_prefix: Optional[str] = None
+    local_path_prefix: Optional[str] = None
     pre_thaw_next_episodes: int = Field(1, ge=0, le=5)
-
-
-class PlaybackWebhookTokenRotateResponse(BaseModel):
-    """One-time plaintext token after rotation."""
-
-    token: str
-    message: str = "Playback webhook token rotated successfully"
 
 
 # Rebuild models to resolve forward references
