@@ -4,7 +4,16 @@ import re
 from datetime import datetime
 from typing import Any, List, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, HttpUrl, TypeAdapter, validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    HttpUrl,
+    StrictInt,
+    TypeAdapter,
+    validator,
+)
 
 from app.models import (
     ColdStorageBackendType,
@@ -1194,6 +1203,14 @@ class SMTPSettingsUpdate(BaseModel):
     smtp_password: Optional[str] = Field(None, description="SMTP password")
     smtp_sender: Optional[str] = Field(None, description="SMTP sender address")
     smtp_use_tls: Optional[bool] = Field(True, description="Use TLS encryption")
+
+
+class PlaybackWebhookSettingsUpdate(BaseModel):
+    """Update playback webhook path mapping and pre-thaw behavior."""
+
+    incoming_path_prefix: Optional[str] = None
+    local_path_prefix: Optional[str] = None
+    pre_thaw_next_episodes: StrictInt = Field(1, ge=0, le=5)
 
 
 # Rebuild models to resolve forward references

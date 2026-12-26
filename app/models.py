@@ -2,9 +2,9 @@
 
 import enum
 import json
+import logging
 import os
 import threading
-from typing import Optional
 
 import sqlalchemy as sa
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
@@ -28,6 +28,8 @@ from sqlalchemy.sql import func
 
 from app.constants import COLD_STORAGE_LOCATIONS_ID
 from app.database import Base
+
+logger = logging.getLogger(__name__)
 
 # Foreign key reference constants
 FILE_INVENTORY_ID_FK = "file_inventory.id"
@@ -140,6 +142,15 @@ class EncryptionManager:
         except InvalidToken:
             # If decryption fails, return as-is (might be unencrypted)
             return ciphertext
+
+    def decrypt_strict(self, ciphertext: str) -> str | None:
+        """Decrypt or return None when ciphertext is not valid for the active key(s)."""
+        if not ciphertext or not self._get_cipher():
+            return None
+        try:
+            return self._get_cipher().decrypt(ciphertext.encode()).decode()
+        except InvalidToken:
+            return None
 
     def can_decrypt_with_key(self, ciphertext: str, key_value: str) -> bool:
         """Test if a specific key can decrypt the given ciphertext."""
@@ -658,7 +669,7 @@ class Notifier(Base):
     )
 
     @property
-    def smtp_password(self) -> Optional[str]:
+    def smtp_password(self) -> str | None:
         """Decrypt and return SMTP password."""
         if self.smtp_password_encrypted:
             try:
@@ -668,7 +679,7 @@ class Notifier(Base):
         return None
 
     @smtp_password.setter
-    def smtp_password(self, value: Optional[str]):
+    def smtp_password(self, value: str | None):
         """Encrypt and store SMTP password."""
         if value:
             self.smtp_password_encrypted = encryption_manager.encrypt(value)
@@ -761,10 +772,36 @@ class InstanceMetadata(Base):
     smtp_sender = Column(String, nullable=True)
     smtp_use_tls = Column(Boolean, default=True, nullable=True)
 
+    # Playback webhook settings (Plex / Tautulli)
+    playback_webhook_token_encrypted = Column("playback_webhook_token", String, nullable=True)
+    playback_webhook_incoming_path_prefix = Column(String, nullable=True)
+    playback_webhook_local_path_prefix = Column(String, nullable=True)
+    playback_webhook_pre_thaw_next_episodes = Column(Integer, nullable=True)
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     @property
-    def smtp_password(self) -> Optional[str]:
+    def playback_webhook_token(self) -> str | None:
+        """Decrypt and return the dedicated playback webhook token."""
+        if not self.playback_webhook_token_encrypted:
+            return None
+        decrypted = encryption_manager.decrypt_strict(self.playback_webhook_token_encrypted)
+        if decrypted is None:
+            logger.warning(
+                "Playback webhook token could not be decrypted; ignoring stored database value"
+            )
+        return decrypted
+
+    @playback_webhook_token.setter
+    def playback_webhook_token(self, value: str | None):
+        """Encrypt and store the playback webhook token."""
+        if value:
+            self.playback_webhook_token_encrypted = encryption_manager.encrypt(value)
+        else:
+            self.playback_webhook_token_encrypted = None
+
+    @property
+    def smtp_password(self) -> str | None:
         """Decrypt and return SMTP password."""
         if self.smtp_password_encrypted:
             try:
@@ -774,7 +811,7 @@ class InstanceMetadata(Base):
         return None
 
     @smtp_password.setter
-    def smtp_password(self, value: Optional[str]):
+    def smtp_password(self, value: str | None):
         """Encrypt and store SMTP password."""
         if value:
             self.smtp_password_encrypted = encryption_manager.encrypt(value)
@@ -907,8 +944,6 @@ class ConflictResolution(str, enum.Enum):
     OVERWRITE = "OVERWRITE"  # Replace existing file
     RENAME = "RENAME"  # Add suffix to filename (_1, _2, etc)
     COMPARE = "COMPARE"  # Compare checksums, skip if identical, otherwise fail
-
-
 
 
 class SecurityAuditLog(Base):

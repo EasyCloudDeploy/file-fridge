@@ -9,11 +9,11 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.database import SessionLocal
 from app.models import ColdStorageLocation, FileInventory, FileRecord, MonitoredPath, StorageType
 from app.services.cold_storage_backends import get_backend
 from app.services.file_workflow_service import FileWorkflowService
+from app.services.instance_config_service import instance_config_service
 from app.services.playback_thaw_queue import playback_thaw_queue
 from app.services.playback_webhook_parser import ParsedPlaybackEvent
 from app.utils.cold_path_mapping import relative_path_under_root, resolve_hot_path_for_cold_file
@@ -159,7 +159,7 @@ class PlaybackWebhookService:
         skipped: list[str] = []
         if event.file_path:
             try:
-                translated = translate_incoming_playback_path(event.file_path)
+                translated = translate_incoming_playback_path(event.file_path, db)
             except ValueError:
                 skipped.append("invalid_path")
                 return [], skipped
@@ -269,7 +269,7 @@ class PlaybackWebhookService:
         return cleaned
 
     def _pre_thaw_episodes(self, db: Session, cold_file: Path) -> list[Path]:
-        cap = max(0, min(settings.playback_webhook_pre_thaw_next_episodes, 5))
+        cap = instance_config_service.get_playback_webhook_pre_thaw_next_episodes(db)
 
         def is_on_hot(candidate_cold: Path) -> bool:
             binding = self._binding_for_cold_path(db, candidate_cold)
