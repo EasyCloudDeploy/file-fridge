@@ -8,6 +8,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
+from starlette.datastructures import Headers
+from starlette.formparsers import MultiPartParser
 
 from app.config import settings
 from app.database import get_db
@@ -40,6 +42,20 @@ def _enforce_body_size_limit(request: Request) -> None:
             pass
 
 
+async def _capped_request_byte_stream(request: Request):
+    """Yield the request body, rejecting reads past playback_webhook_max_body_bytes."""
+    max_bytes = settings.playback_webhook_max_body_bytes
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="Webhook request body too large",
+            )
+        yield chunk
+
+
 def _validate_playback_event_paths(event: ParsedPlaybackEvent) -> None:
     if event.file_path and "\x00" in event.file_path:
         raise HTTPException(
@@ -50,9 +66,21 @@ def _validate_playback_event_paths(event: ParsedPlaybackEvent) -> None:
 
 async def _read_playback_event(request: Request):
     _enforce_body_size_limit(request)
+    max_bytes = settings.playback_webhook_max_body_bytes
     content_type = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in content_type:
-        form = await request.form()
+        parser = MultiPartParser(
+            Headers(request.headers),
+            _capped_request_byte_stream(request),
+            max_part_size=max_bytes,
+        )
+        try:
+            form = await parser.parse()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid multipart webhook body",
+            ) from exc
         payload_field = form.get("payload")
         if not payload_field:
             raise HTTPException(
@@ -60,7 +88,7 @@ async def _read_playback_event(request: Request):
                 detail="Missing Plex payload field",
             )
         payload_text = str(payload_field)
-        if len(payload_text.encode("utf-8")) > settings.playback_webhook_max_body_bytes:
+        if len(payload_text.encode("utf-8")) > max_bytes:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="Webhook request body too large",
@@ -70,8 +98,10 @@ async def _read_playback_event(request: Request):
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    body = await request.body()
-    if len(body) > settings.playback_webhook_max_body_bytes:
+    body = b""
+    async for chunk in _capped_request_byte_stream(request):
+        body += chunk
+    if len(body) > max_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="Webhook request body too large",

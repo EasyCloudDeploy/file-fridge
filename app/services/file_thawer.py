@@ -20,12 +20,20 @@ from app.models import (
 from app.services.audit_trail_service import audit_trail_service
 from app.services.checksum_verifier import checksum_verifier
 from app.services.cold_storage_backends import get_backend
-from app.utils.cold_path_mapping import hot_destination_is_safe
+from app.utils.cold_path_mapping import (
+    hot_destination_is_safe,
+    hot_path_allowed_for_copy_thaw,
+    relative_path_under_root,
+)
 from app.utils.process_io import is_file_open_by_other_process
 from app.utils.safe_thaw_move import (
     SafeThawChecksumError,
     SafeThawMoveError,
+    is_regular_file_nofollow,
     move_regular_file_to_hot_noclobber,
+    safe_remove_hot_symlink_target,
+    safe_unlink_cold_regular_file,
+    validate_hot_parent_chain,
 )
 
 logger = logging.getLogger(__name__)
@@ -248,12 +256,7 @@ class FileThawer:
 
             # Calculate checksum before move for verification
             checksum_before = checksum_verifier.calculate_checksum(cold_path)
-
-            local_roots = FileThawer._resolve_local_roots(db, file_record, storage_location)
-            if local_roots is not None:
-                hot_root, _cold_root = local_roots
-                if not hot_destination_is_safe(original_path, hot_root):
-                    return False, "Unsafe hot destination"
+            skip_post_thaw_checksum = False
 
             # Decrypt if encrypted, otherwise standard move
             if is_encrypted:
@@ -297,39 +300,36 @@ class FileThawer:
 
             # If original was a symlink, we need to handle it differently (and not encrypted)
             elif operation_mode.value == "symlink":
-                # Remove the symlink at original location if it exists
-                if original_path.exists() and original_path.is_symlink():
-                    original_path.unlink()
-                # Move file back from cold storage, preserving timestamps
                 try:
-                    prepared_path, prepared_stat = FileThawer._move_preserving_timestamps(
-                        cold_path, original_path, progress_callback
+                    hot_root, cold_root = FileThawer._require_local_roots(
+                        db, file_record, storage_location
                     )
+                    FileThawer._local_symlink_mode_thaw(
+                        cold_path,
+                        original_path,
+                        hot_root,
+                        cold_root,
+                        progress_callback,
+                        checksum_before,
+                    )
+                    prepared_path = original_path
+                    prepared_stat = original_path.stat()
+                except (SafeThawMoveError, SafeThawChecksumError) as safe_err:
+                    return False, str(safe_err)
                 except Exception as e:
                     return False, f"Failed to move file back: {e!s}"
             elif operation_mode.value == "copy":
-                # For copy, file is still in original location, just remove from cold storage
-                # Actually, if it was copied, the original should still exist
-                # But if we're thawing, we might want to ensure it's in hot storage
-                if not original_path.exists():
-                    # Original doesn't exist, move from cold storage, preserving timestamps
-                    try:
-                        original_path.parent.mkdir(parents=True, exist_ok=True)
-                        prepared_path, prepared_stat = FileThawer._move_preserving_timestamps(
-                            cold_path, original_path, progress_callback
-                        )
-                    except Exception as e:
-                        return False, f"Failed to move file back: {e!s}"
-                else:
-                    # Original exists, just remove from cold storage
-                    try:
-                        cold_path.unlink()
-                    except Exception as e:
-                        return False, f"Failed to remove from cold storage: {e!s}"
-            else:  # MOVE
                 try:
-                    if local_roots is not None:
-                        hot_root, cold_root = local_roots
+                    hot_root, cold_root = FileThawer._require_local_roots(
+                        db, file_record, storage_location
+                    )
+                    if is_regular_file_nofollow(original_path):
+                        if not hot_path_allowed_for_copy_thaw(original_path, hot_root):
+                            return False, "Unsafe hot destination"
+                        validate_hot_parent_chain(hot_root, original_path)
+                        safe_unlink_cold_regular_file(cold_root, cold_path)
+                        skip_post_thaw_checksum = True
+                    elif not original_path.exists():
                         FileThawer._local_thaw_via_safe_move(
                             cold_path,
                             original_path,
@@ -341,10 +341,26 @@ class FileThawer:
                         prepared_path = original_path
                         prepared_stat = original_path.stat()
                     else:
-                        original_path.parent.mkdir(parents=True, exist_ok=True)
-                        prepared_path, prepared_stat = FileThawer._move_preserving_timestamps(
-                            cold_path, original_path, progress_callback
-                        )
+                        return False, "Unsafe hot destination"
+                except (SafeThawMoveError, SafeThawChecksumError) as safe_err:
+                    return False, str(safe_err)
+                except Exception as e:
+                    return False, f"Failed to remove from cold storage: {e!s}"
+            else:  # MOVE
+                try:
+                    hot_root, cold_root = FileThawer._require_local_roots(
+                        db, file_record, storage_location
+                    )
+                    FileThawer._local_thaw_via_safe_move(
+                        cold_path,
+                        original_path,
+                        hot_root,
+                        cold_root,
+                        progress_callback,
+                        checksum_before,
+                    )
+                    prepared_path = original_path
+                    prepared_stat = original_path.stat()
                 except (SafeThawMoveError, SafeThawChecksumError) as safe_err:
                     return False, str(safe_err)
                 except Exception as e:
@@ -353,7 +369,7 @@ class FileThawer:
             # Verify checksum after move (skip for encrypted files as checksum changes)
             checksum_after = None
             verification_path = prepared_path or original_path
-            if verification_path.exists():
+            if not skip_post_thaw_checksum and verification_path.exists():
                 checksum_after = checksum_verifier.calculate_checksum(verification_path)
                 if not is_encrypted and checksum_before and checksum_after != checksum_before:
                     logger.error(
@@ -459,14 +475,72 @@ class FileThawer:
         file_record: FileRecord,
         storage_location: ColdStorageLocation | None,
     ) -> tuple[Path, Path] | None:
-        if storage_location is None or storage_location.backend_type.value != "local":
-            return None
         monitored_path = (
             db.query(MonitoredPath).filter(MonitoredPath.id == file_record.path_id).first()
         )
         if monitored_path is None:
             return None
-        return Path(monitored_path.source_path), Path(storage_location.path)
+
+        hot_root = Path(monitored_path.source_path)
+        cold_file = Path(file_record.cold_storage_path)
+        cold_root: Path | None = None
+
+        if storage_location is not None and storage_location.backend_type.value == "local":
+            candidate = Path(storage_location.path)
+            if relative_path_under_root(cold_file, candidate) is not None:
+                cold_root = candidate
+
+        if cold_root is None:
+            for location in monitored_path.storage_locations:
+                if location.backend_type.value != "local":
+                    continue
+                candidate = Path(location.path)
+                if relative_path_under_root(cold_file, candidate) is None:
+                    continue
+                if cold_root is not None and candidate.resolve() != cold_root.resolve():
+                    logger.warning(
+                        "Ambiguous local cold roots for %s on path %s",
+                        cold_file,
+                        monitored_path.id,
+                    )
+                    return None
+                cold_root = candidate
+
+        if cold_root is None:
+            return None
+        return hot_root, cold_root
+
+    @staticmethod
+    def _require_local_roots(
+        db: Session,
+        file_record: FileRecord,
+        storage_location: ColdStorageLocation | None,
+    ) -> tuple[Path, Path]:
+        roots = FileThawer._resolve_local_roots(db, file_record, storage_location)
+        if roots is None:
+            msg = "Cannot resolve local cold storage root for thaw"
+            raise SafeThawMoveError(msg)
+        return roots
+
+    @staticmethod
+    def _local_symlink_mode_thaw(
+        cold_path: Path,
+        original_path: Path,
+        hot_root: Path,
+        cold_root: Path,
+        progress_callback: Callable[[int], None] | None,
+        checksum_before: str | None,
+    ) -> None:
+        validate_hot_parent_chain(hot_root, original_path)
+        safe_remove_hot_symlink_target(hot_root, original_path)
+        FileThawer._local_thaw_via_safe_move(
+            cold_path,
+            original_path,
+            hot_root,
+            cold_root,
+            progress_callback,
+            checksum_before,
+        )
 
     @staticmethod
     def _move_preserving_timestamps(

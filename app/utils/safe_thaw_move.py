@@ -299,6 +299,46 @@ def _try_link_move(
     return True
 
 
+def validate_hot_parent_chain(hot_root: Path, dest_file: Path) -> None:
+    """Ensure parent directories of dest_file exist safely under hot_root (no symlink escapes)."""
+    parent_fd = ensure_destination_parents_under_root(hot_root, dest_file)
+    os.close(parent_fd)
+
+
+def safe_unlink_cold_regular_file(cold_root: Path, source_file: Path) -> None:
+    """Unlink a cold regular file without following symlinked parents under cold_root."""
+    parent_fd, name = ensure_source_parent_under_root(cold_root, source_file)
+    with _held_dir_fd(parent_fd):
+        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode):
+            msg = "Cold file is not a regular file"
+            raise SafeThawMoveError(msg)
+        os.unlink(name, dir_fd=parent_fd)
+
+
+def safe_remove_hot_symlink_target(hot_root: Path, hot_path: Path) -> None:
+    """
+    Remove a symlink at hot_path when its parent chain is pinned under hot_root.
+
+    Rejects non-symlink entries at the hot path (caller must use safe move for those).
+    """
+    parent_fd = ensure_destination_parents_under_root(hot_root, hot_path)
+    with _held_dir_fd(parent_fd):
+        name = hot_path.name
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(st.st_mode):
+            os.unlink(name, dir_fd=parent_fd)
+            return
+        if stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode):
+            msg = "Hot path is not a symlink"
+            raise SafeThawMoveError(msg)
+        msg = "Unsafe hot path type for symlink thaw"
+        raise SafeThawMoveError(msg)
+
+
 def move_regular_file_to_hot_noclobber(
     source: Path,
     destination: Path,

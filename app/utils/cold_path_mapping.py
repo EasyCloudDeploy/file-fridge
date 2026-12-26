@@ -147,6 +147,26 @@ def resolve_hot_path_for_cold_file(
     return hot_for_this
 
 
+def hot_path_allowed_for_copy_thaw(hot_path: Path, monitored_source: Path) -> bool:
+    """True when hot_path is under the monitored root and may keep an existing regular file."""
+    import os
+    import stat
+
+    try:
+        rel = hot_path.relative_to(Path(monitored_source))
+    except ValueError:
+        return False
+    if ".." in rel.parts:
+        return False
+    if not hot_path.exists():
+        return True
+    try:
+        st = os.lstat(hot_path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode)
+
+
 def hot_destination_is_safe(hot_path: Path, monitored_source: Path) -> bool:
     """Reject moves that would clobber an existing regular file at the hot path."""
     from app.utils.safe_thaw_move import hot_destination_available_for_thaw

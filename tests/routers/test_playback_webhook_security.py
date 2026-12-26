@@ -109,6 +109,25 @@ def test_null_byte_in_file_path_returns_400(client: TestClient, webhook_token):
     assert response.status_code == 400
 
 
+@pytest.mark.asyncio
+async def test_capped_request_byte_stream_rejects_oversized_body(monkeypatch):
+    from fastapi import HTTPException
+
+    from app.routers.api.webhooks import _capped_request_byte_stream
+
+    monkeypatch.setattr(settings, "playback_webhook_max_body_bytes", 32)
+
+    class _Req:
+        async def stream(self):
+            yield b"x" * 20
+            yield b"y" * 20
+
+    with pytest.raises(HTTPException) as exc_info:
+        async for _chunk in _capped_request_byte_stream(_Req()):
+            pass
+    assert exc_info.value.status_code == 413
+
+
 @pytest.mark.unit
 def test_oversized_json_body_returns_413(client: TestClient, webhook_token, monkeypatch):
     monkeypatch.setattr(settings, "playback_webhook_max_body_bytes", 32)
