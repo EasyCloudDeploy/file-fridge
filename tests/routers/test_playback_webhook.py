@@ -95,7 +95,7 @@ def test_playback_webhook_accepts_query_token(client: TestClient, webhook_token,
     with patch.object(
         playback_thaw_queue,
         "enqueue",
-        return_value=([str(cold_file)], []),
+        return_value=([str(cold_file)], [], []),
     ) as mock_enqueue:
         response = client.post(
             f"/api/v1/webhooks/playback?token={webhook_token}",
@@ -125,7 +125,7 @@ def test_playback_webhook_accepts_bearer_jwt(
     )
     db_session.commit()
 
-    with patch.object(playback_thaw_queue, "enqueue", return_value=([str(cold_file)], [])):
+    with patch.object(playback_thaw_queue, "enqueue", return_value=([str(cold_file)], [], [])):
         response = client.post(
             "/api/v1/webhooks/playback",
             json=_tautulli_body(str(cold_file)),
@@ -158,7 +158,7 @@ def test_plex_multipart_payload(client: TestClient, webhook_token, plex_paths):
             "Metadata": {"type": "movie", "title": "Movie", "file": str(cold_file)},
         }
     )
-    with patch.object(playback_thaw_queue, "enqueue", return_value=([str(cold_file)], [])):
+    with patch.object(playback_thaw_queue, "enqueue", return_value=([str(cold_file)], [], [])):
         response = client.post(
             f"/api/v1/webhooks/plex?token={webhook_token}",
             files={"payload": (None, payload)},
@@ -175,7 +175,7 @@ def test_path_prefix_translation(client: TestClient, webhook_token, plex_paths, 
     monkeypatch.setattr(settings, "playback_webhook_local_path_prefix", str(cold_dir.parent))
 
     incoming = f"/plex/mnt/cold/{cold_file.name}"
-    with patch.object(playback_thaw_queue, "enqueue", return_value=([str(cold_file)], [])):
+    with patch.object(playback_thaw_queue, "enqueue", return_value=([str(cold_file)], [], [])):
         response = client.post(
             f"/api/v1/webhooks/tautulli?token={webhook_token}",
             json=_tautulli_body(incoming),
@@ -222,7 +222,7 @@ def test_playback_thaw_moves_cold_file_to_hot(
     def sync_enqueue(paths, worker):
         for path in paths:
             worker(path)
-        return ([str(path) for path in paths], [])
+        return ([str(path) for path in paths], [], [])
 
     original_close = db_session.close
     db_session.close = lambda: None
@@ -300,7 +300,7 @@ def test_tv_pre_thaw_next_episode(client: TestClient, webhook_token, plex_paths,
     monkeypatch.setattr(settings, "playback_webhook_pre_thaw_next_episodes", 1)
 
     with patch.object(playback_thaw_queue, "enqueue") as mock_enqueue:
-        mock_enqueue.return_value = ([str(e3), str(e4)], [])
+        mock_enqueue.return_value = ([str(e3), str(e4)], [], [])
         response = client.post(
             f"/api/v1/webhooks/playback?token={webhook_token}",
             json={

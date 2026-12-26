@@ -36,6 +36,7 @@ class PlaybackWebhookResult:
     queued: list[str]
     duplicates: list[str]
     skipped: list[str]
+    dropped: list[str]
 
 
 class PlaybackWebhookService:
@@ -53,6 +54,7 @@ class PlaybackWebhookService:
                 queued=[],
                 duplicates=[],
                 skipped=[],
+                dropped=[],
             )
 
         cold_paths, skipped = self._resolve_cold_paths(db, event)
@@ -64,6 +66,7 @@ class PlaybackWebhookService:
                 queued=[],
                 duplicates=[],
                 skipped=skipped,
+                dropped=[],
             )
 
         expanded: list[Path] = []
@@ -85,9 +88,10 @@ class PlaybackWebhookService:
             seen.add(key)
             unique_paths.append(path)
 
-        queued, duplicates = playback_thaw_queue.enqueue(
+        queued, duplicates, dropped = playback_thaw_queue.enqueue(
             unique_paths, lambda cold: self._thaw_cold_path(cold)
         )
+        skipped.extend(f"backpressure:{path}" for path in dropped)
         return PlaybackWebhookResult(
             accepted=True,
             ignored=False,
@@ -95,6 +99,7 @@ class PlaybackWebhookService:
             queued=queued,
             duplicates=duplicates,
             skipped=skipped,
+            dropped=dropped,
         )
 
     def _thaw_cold_path(self, cold_path: Path) -> None:
@@ -153,7 +158,11 @@ class PlaybackWebhookService:
     ) -> tuple[list[Path], list[str]]:
         skipped: list[str] = []
         if event.file_path:
-            translated = translate_incoming_playback_path(event.file_path)
+            try:
+                translated = translate_incoming_playback_path(event.file_path)
+            except ValueError:
+                skipped.append("invalid_path")
+                return [], skipped
             cold_candidate = Path(translated)
             binding = self._binding_for_cold_path(db, cold_candidate)
             if binding is None:

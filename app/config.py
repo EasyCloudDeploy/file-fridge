@@ -161,6 +161,13 @@ class Settings(BaseSettings):
     # Override via PLAYBACK_WEBHOOK_PRE_THAW_NEXT_EPISODES
     playback_webhook_pre_thaw_next_episodes: int = 1
 
+    # Background thaw worker pool (playback webhooks)
+    playback_webhook_max_workers: int = 4
+    playback_webhook_max_pending: int = 128
+
+    # Maximum request body size for webhook payloads (bytes)
+    playback_webhook_max_body_bytes: int = 262_144
+
     @model_validator(mode="after")
     def read_version_file(self):
         """Read version from VERSION file if app_version is still default and file exists."""

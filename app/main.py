@@ -24,6 +24,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 logger.info("Logging configured: level=%s, file=%s", LOG_LEVEL, LOG_FILE_PATH or "stdout only")
 
+from app.utils.access_log_redaction import install_access_log_redaction
+
+install_access_log_redaction()
+
 # Now import everything else after logging is configured
 from contextlib import asynccontextmanager
 

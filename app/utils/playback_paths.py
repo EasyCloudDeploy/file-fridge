@@ -20,12 +20,29 @@ class EpisodeIdentity:
     season: int
     episode: int
     filename: str
+    show_stem: str
+
+
+def _normalize_show_stem(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
+def episode_show_stem(name: str) -> str | None:
+    for pattern in _EPISODE_PATTERNS:
+        match = pattern.search(name)
+        if match:
+            prefix = name[: match.start()].rstrip(" ._-")
+            return _normalize_show_stem(prefix) if prefix else ""
+    return None
 
 
 def translate_incoming_playback_path(raw_path: str) -> str:
     """Replace a configured incoming path prefix with the local filesystem prefix."""
     if not raw_path:
         return raw_path
+    if "\x00" in raw_path:
+        msg = "Path contains invalid null byte"
+        raise ValueError(msg)
     normalized = raw_path.strip()
     incoming = settings.playback_webhook_incoming_path_prefix
     local = settings.playback_webhook_local_path_prefix
@@ -34,12 +51,12 @@ def translate_incoming_playback_path(raw_path: str) -> str:
 
     incoming_prefix = incoming.rstrip("/")
     local_prefix = local.rstrip("/")
-    if not normalized.startswith(incoming_prefix):
-        return normalized
-    suffix = normalized[len(incoming_prefix) :]
-    if suffix and not suffix.startswith("/"):
-        suffix = f"/{suffix}"
-    return f"{local_prefix}{suffix}"
+    if normalized == incoming_prefix or normalized.startswith(f"{incoming_prefix}/"):
+        suffix = normalized[len(incoming_prefix) :]
+        if suffix and not suffix.startswith("/"):
+            suffix = f"/{suffix}"
+        return f"{local_prefix}{suffix}"
+    return normalized
 
 
 def parse_episode_from_filename(name: str) -> EpisodeIdentity | None:
@@ -48,7 +65,8 @@ def parse_episode_from_filename(name: str) -> EpisodeIdentity | None:
         if match:
             season = int(match.group(1))
             episode = int(match.group(2))
-            return EpisodeIdentity(season=season, episode=episode, filename=name)
+            stem = episode_show_stem(name) or ""
+            return EpisodeIdentity(season=season, episode=episode, filename=name, show_stem=stem)
     return None
 
 
@@ -72,9 +90,9 @@ def find_next_cold_episode_paths(
     is_cold_regular_file: Callable[[Path], bool],
 ) -> list[Path]:
     """
-    Return up to pre_thaw_count cold episode files after cold_file in the same directory.
+    Return up to pre_thaw_count consecutive next-episode cold files in the same directory.
 
-    is_on_hot(hot_path) and is_cold_regular_file(path) are injected for testing and hot checks.
+    Matches the same normalized show stem and season only (never another show/season).
     """
     if pre_thaw_count <= 0:
         return []
@@ -86,27 +104,26 @@ def find_next_cold_episode_paths(
     directory = cold_file.parent
     extension = cold_file.suffix
     results: list[Path] = []
-    next_episode = identity.episode + 1
     cap = min(pre_thaw_count, 5)
 
-    while len(results) < cap:
-        variants = episode_filename_variants(identity.season, next_episode, extension)
+    for offset in range(1, cap + 1):
+        next_episode = identity.episode + offset
         found: Path | None = None
         try:
             for entry in directory.iterdir():
                 if not entry.is_file() or entry.is_symlink():
                     continue
-                if entry.name in variants:
-                    found = entry
-                    break
-                parsed = parse_episode_from_filename(entry.name)
-                if (
-                    parsed is not None
-                    and parsed.season == identity.season
-                    and parsed.episode == next_episode
-                ):
-                    found = entry
-                    break
+                candidate_identity = parse_episode_from_filename(entry.name)
+                if candidate_identity is None:
+                    continue
+                if candidate_identity.season != identity.season:
+                    continue
+                if candidate_identity.episode != next_episode:
+                    continue
+                if candidate_identity.show_stem != identity.show_stem:
+                    continue
+                found = entry
+                break
         except OSError:
             break
 
@@ -114,7 +131,6 @@ def find_next_cold_episode_paths(
             break
         if is_cold_regular_file(found) and not is_on_hot(found):
             results.append(found)
-        next_episode += 1
 
     return results
 

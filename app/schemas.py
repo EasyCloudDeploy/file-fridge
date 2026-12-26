@@ -796,6 +796,10 @@ class PlaybackWebhookResponse(BaseModel):
     skipped: list[str] = Field(
         default_factory=list, description="Paths or lookups skipped (already hot, unresolved, etc.)"
     )
+    dropped: list[str] = Field(
+        default_factory=list,
+        description="Paths not queued because the background worker pool is at capacity",
+    )
 
 
 class BulkActionResponse(BaseModel):

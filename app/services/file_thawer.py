@@ -12,6 +12,7 @@ from app.models import (
     ColdStorageLocation,
     FileRecord,
     FileStatus,
+    MonitoredPath,
     OperationType,
     PinnedFile,
     StorageType,
@@ -19,7 +20,13 @@ from app.models import (
 from app.services.audit_trail_service import audit_trail_service
 from app.services.checksum_verifier import checksum_verifier
 from app.services.cold_storage_backends import get_backend
+from app.utils.cold_path_mapping import hot_destination_is_safe
 from app.utils.process_io import is_file_open_by_other_process
+from app.utils.safe_thaw_move import (
+    SafeThawChecksumError,
+    SafeThawMoveError,
+    move_regular_file_to_hot_noclobber,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +249,12 @@ class FileThawer:
             # Calculate checksum before move for verification
             checksum_before = checksum_verifier.calculate_checksum(cold_path)
 
+            local_roots = FileThawer._resolve_local_roots(db, file_record, storage_location)
+            if local_roots is not None:
+                hot_root, _cold_root = local_roots
+                if not hot_destination_is_safe(original_path, hot_root):
+                    return False, "Unsafe hot destination"
+
             # Decrypt if encrypted, otherwise standard move
             if is_encrypted:
                 from app.services.encryption_service import file_encryption_service
@@ -314,13 +327,26 @@ class FileThawer:
                     except Exception as e:
                         return False, f"Failed to remove from cold storage: {e!s}"
             else:  # MOVE
-                # Move file back from cold storage to original location, preserving timestamps
                 try:
-                    # Ensure destination directory exists
-                    original_path.parent.mkdir(parents=True, exist_ok=True)
-                    prepared_path, prepared_stat = FileThawer._move_preserving_timestamps(
-                        cold_path, original_path, progress_callback
-                    )
+                    if local_roots is not None:
+                        hot_root, cold_root = local_roots
+                        FileThawer._local_thaw_via_safe_move(
+                            cold_path,
+                            original_path,
+                            hot_root,
+                            cold_root,
+                            progress_callback,
+                            checksum_before,
+                        )
+                        prepared_path = original_path
+                        prepared_stat = original_path.stat()
+                    else:
+                        original_path.parent.mkdir(parents=True, exist_ok=True)
+                        prepared_path, prepared_stat = FileThawer._move_preserving_timestamps(
+                            cold_path, original_path, progress_callback
+                        )
+                except (SafeThawMoveError, SafeThawChecksumError) as safe_err:
+                    return False, str(safe_err)
                 except Exception as e:
                     return False, f"Failed to move file back: {e!s}"
 
@@ -396,6 +422,51 @@ class FileThawer:
             if db:
                 db.rollback()
             return False, str(e)
+
+    @staticmethod
+    def _local_thaw_via_safe_move(
+        cold_path: Path,
+        original_path: Path,
+        hot_root: Path,
+        cold_root: Path,
+        progress_callback: Callable[[int], None] | None,
+        checksum_before: str | None,
+    ) -> None:
+        if not hot_destination_is_safe(original_path, hot_root):
+            msg = "Unsafe hot destination"
+            raise SafeThawMoveError(msg)
+
+        def verify_hot_destination(hot_file: Path) -> None:
+            if not checksum_before:
+                return
+            checksum_after = checksum_verifier.calculate_checksum(hot_file)
+            if checksum_after != checksum_before:
+                msg = "Checksum verification failed after thaw"
+                raise SafeThawChecksumError(msg)
+
+        move_regular_file_to_hot_noclobber(
+            source=cold_path,
+            destination=original_path,
+            hot_root=hot_root,
+            cold_root=cold_root,
+            progress_callback=progress_callback,
+            verify_destination=verify_hot_destination if checksum_before else None,
+        )
+
+    @staticmethod
+    def _resolve_local_roots(
+        db: Session,
+        file_record: FileRecord,
+        storage_location: ColdStorageLocation | None,
+    ) -> tuple[Path, Path] | None:
+        if storage_location is None or storage_location.backend_type.value != "local":
+            return None
+        monitored_path = (
+            db.query(MonitoredPath).filter(MonitoredPath.id == file_record.path_id).first()
+        )
+        if monitored_path is None:
+            return None
+        return Path(monitored_path.source_path), Path(storage_location.path)
 
     @staticmethod
     def _move_preserving_timestamps(
