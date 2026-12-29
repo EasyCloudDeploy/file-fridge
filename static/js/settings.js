@@ -296,6 +296,24 @@ async function loadPlexConfig() {
     document.getElementById('plex-protect-active-sessions').checked = !!config.plex_protect_active_sessions;
     const tokenInput = document.getElementById('plex-token');
     if (tokenInput) tokenInput.value = '';
+    const fieldLocks = [
+        ['plex-enabled', 'can_edit_plex_enabled'],
+        ['plex-url', 'can_edit_plex_url'],
+        ['plex-token', 'can_edit_token'],
+        ['plex-sync-interval', 'can_edit_plex_sync_interval_minutes'],
+        ['plex-incoming-prefix', 'can_edit_incoming_path_prefix'],
+        ['plex-local-prefix', 'can_edit_local_path_prefix'],
+        ['plex-keep-hot-collections', 'can_edit_plex_keep_hot_collections'],
+        ['plex-keep-hot-labels', 'can_edit_plex_keep_hot_labels'],
+        ['plex-protect-on-deck', 'can_edit_plex_protect_on_deck'],
+        ['plex-protect-active-sessions', 'can_edit_plex_protect_active_sessions'],
+    ];
+    for (const [elementId, flag] of fieldLocks) {
+        const el = document.getElementById(elementId);
+        if (el) el.disabled = config[flag] === false;
+    }
+    const clearTokenBtn = document.getElementById('plex-clear-token-btn');
+    if (clearTokenBtn) clearTokenBtn.disabled = config.can_edit_token === false;
 }
 
 function initPlexIntegrationSettings() {
@@ -341,9 +359,12 @@ function initPlexIntegrationSettings() {
     });
     document.getElementById('plex-sync-now-btn')?.addEventListener('click', async () => {
         const response = await authenticatedFetch('/api/v1/settings/plex/sync', { method: 'POST' });
-        if (response.ok) showToast('Plex sync started', 'success');
-        else {
-            const err = await response.json();
+        if (response.ok) {
+            const data = await response.json();
+            const summary = `Updated ${data.matched_files_updated ?? 0} file(s)`;
+            showToast(data.errors?.length ? `${summary}; see logs for errors` : summary, 'success');
+        } else {
+            const err = await response.json().catch(() => ({}));
             showToast(err.detail || 'Sync failed', 'error');
         }
     });
@@ -785,12 +806,6 @@ function initSettingsPage() {
     // Listen for tab switch to users
     navLinks.forEach(link => {
         link.addEventListener('click', function () {
-            if (this.dataset.section === 'playback-webhooks') {
-                void loadPlaybackWebhookConfig();
-            }
-            if (this.dataset.section === 'plex-integration') {
-                void loadPlexConfig();
-            }
             if (this.dataset.section === 'users') {
                 loadUsers();
             }

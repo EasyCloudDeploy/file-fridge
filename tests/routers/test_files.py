@@ -1250,6 +1250,47 @@ def test_list_files_filter_by_missing_cold(
     assert files[0]["id"] == cold_missing.id
 
 
+def test_list_files_includes_last_played_at_and_plex_fields(
+    authenticated_client: TestClient, file_inventory_factory, tmp_path, db_session: Session
+):
+    played_at = datetime(2025, 6, 15, 12, 0, 0)
+    plex_added = datetime(2024, 1, 2, 8, 30, 0)
+    inv = file_inventory_factory(str(tmp_path / "plex-movie.mkv"))
+    inv.last_played_at = played_at
+    inv.plex_added_at = plex_added
+    inv.plex_view_count = 7
+    inv.plex_on_deck = True
+    inv.plex_keep_hot = True
+    db_session.commit()
+
+    response = authenticated_client.get("/api/v1/files")
+    assert response.status_code == 200
+    lines = response.content.decode().strip().split("\n")
+    files = [json.loads(line)["data"] for line in lines[1:-1]]
+    row = next(f for f in files if f["id"] == inv.id)
+    assert row["last_played_at"] == played_at.isoformat()
+    assert row["plex_added_at"] == plex_added.isoformat()
+    assert row["plex_view_count"] == 7
+    assert row["plex_on_deck"] is True
+    assert row["plex_keep_hot"] is True
+
+
+def test_file_details_includes_last_played_at(
+    authenticated_client: TestClient, file_inventory_factory, tmp_path, db_session: Session
+):
+    played_at = datetime(2025, 3, 1, 18, 45, 0)
+    inv = file_inventory_factory(str(tmp_path / "details-played.mkv"))
+    inv.last_played_at = played_at
+    db_session.commit()
+
+    response = authenticated_client.get(f"/api/v1/files/details/{inv.id}")
+    assert response.status_code == 200
+    file_data = response.json()["file"]
+    assert file_data["last_played_at"] == played_at.isoformat()
+    assert "plex_on_deck" in file_data
+    assert "plex_keep_hot" in file_data
+
+
 
 
 

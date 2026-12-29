@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -15,6 +16,19 @@ if TYPE_CHECKING:
 
 class PlexInstanceConfigMixin:
     @staticmethod
+    def _is_loopback_or_private_host(host: str | None) -> bool:
+        if not host:
+            return False
+        normalized = host.strip("[]").split("%", 1)[0]
+        if normalized.casefold() == "localhost":
+            return True
+        try:
+            addr = ipaddress.ip_address(normalized)
+        except ValueError:
+            return False
+        return addr.is_loopback or addr.is_private
+
+    @staticmethod
     def _validate_plex_url(url: str | None) -> str | None:
         if url is None:
             return None
@@ -27,6 +41,11 @@ class PlexInstanceConfigMixin:
         parsed = urlparse(stripped)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             msg = "Plex URL must be an http or https URL with a host"
+            raise ValueError(msg)
+        if parsed.scheme == "http" and not PlexInstanceConfigMixin._is_loopback_or_private_host(
+            parsed.hostname
+        ):
+            msg = "HTTP Plex URLs are only allowed for localhost or private networks; use https"
             raise ValueError(msg)
         return stripped.rstrip("/")
 
@@ -112,25 +131,50 @@ class PlexInstanceConfigMixin:
             return max(5, min(metadata.plex_sync_interval_minutes, 1440))
         return 60
 
+    def _plex_db_path_prefixes(self, db: Session) -> tuple[str | None, str | None]:
+        metadata = self._metadata_row(db)
+        if not metadata:
+            return None, None
+        return metadata.plex_incoming_path_prefix, metadata.plex_local_path_prefix
+
     def get_plex_path_prefixes(self, db: Session) -> tuple[str | None, str | None]:
-        incoming: str | None
-        local: str | None
-        if self.is_plex_incoming_path_env_configured():
-            incoming = settings.plex_incoming_path_prefix
-        else:
-            metadata = self._metadata_row(db)
-            incoming = metadata.plex_incoming_path_prefix if metadata else None
-        if self.is_plex_local_path_env_configured():
-            local = settings.plex_local_path_prefix
-        else:
-            metadata = self._metadata_row(db)
-            local = metadata.plex_local_path_prefix if metadata else None
+        incoming_db, local_db = self._plex_db_path_prefixes(db)
+        incoming = (
+            settings.plex_incoming_path_prefix
+            if self.is_plex_incoming_path_env_configured()
+            else incoming_db
+        )
+        local = (
+            settings.plex_local_path_prefix
+            if self.is_plex_local_path_env_configured()
+            else local_db
+        )
         if incoming and local:
             return incoming, local
         return (
             self.get_playback_webhook_incoming_path_prefix(db),
             self.get_playback_webhook_local_path_prefix(db),
         )
+
+    def get_plex_path_prefix_sources(self, db: Session) -> tuple[str, str]:
+        incoming, local = self.get_plex_path_prefixes(db)
+        if not incoming or not local:
+            return "none", "none"
+        playback_incoming = self.get_playback_webhook_incoming_path_prefix(db)
+        playback_local = self.get_playback_webhook_local_path_prefix(db)
+        if (
+            playback_incoming
+            and playback_local
+            and incoming == playback_incoming
+            and local == playback_local
+        ):
+            return "playback", "playback"
+        if self.is_plex_incoming_path_env_configured() or self.is_plex_local_path_env_configured():
+            return "env", "env"
+        incoming_db, local_db = self._plex_db_path_prefixes(db)
+        if incoming_db and local_db:
+            return "db", "db"
+        return "none", "none"
 
     def get_plex_keep_hot_collections(self, db: Session) -> str | None:
         if self.is_plex_keep_hot_collections_env_configured():
@@ -144,9 +188,7 @@ class PlexInstanceConfigMixin:
         metadata = self._metadata_row(db)
         return metadata.plex_keep_hot_labels if metadata else None
 
-    def get_plex_protect_on_deck(self, db: Session) -> bool:
-        if not self.get_plex_enabled(db):
-            return False
+    def _plex_protect_on_deck_configured(self, db: Session) -> bool:
         if self.is_plex_protect_on_deck_env_configured():
             return bool(settings.plex_protect_on_deck)
         metadata = self._metadata_row(db)
@@ -154,15 +196,23 @@ class PlexInstanceConfigMixin:
             return bool(metadata.plex_protect_on_deck)
         return True
 
-    def get_plex_protect_active_sessions(self, db: Session) -> bool:
-        if not self.get_plex_enabled(db):
-            return False
+    def _plex_protect_active_sessions_configured(self, db: Session) -> bool:
         if self.is_plex_protect_active_sessions_env_configured():
             return bool(settings.plex_protect_active_sessions)
         metadata = self._metadata_row(db)
         if metadata and metadata.plex_protect_active_sessions is not None:
             return bool(metadata.plex_protect_active_sessions)
         return True
+
+    def get_plex_protect_on_deck(self, db: Session) -> bool:
+        if not self.get_plex_enabled(db):
+            return False
+        return self._plex_protect_on_deck_configured(db)
+
+    def get_plex_protect_active_sessions(self, db: Session) -> bool:
+        if not self.get_plex_enabled(db):
+            return False
+        return self._plex_protect_active_sessions_configured(db)
 
     def get_plex_token_source(self, db: Session) -> str:
         if self.is_plex_token_env_configured():
@@ -175,28 +225,8 @@ class PlexInstanceConfigMixin:
     def get_plex_settings_info(self, db: Session) -> dict[str, Any]:
         metadata = self._metadata_row(db)
         token_source = self.get_plex_token_source(db)
-        incoming_db = metadata.plex_incoming_path_prefix if metadata else None
-        local_db = metadata.plex_local_path_prefix if metadata else None
         incoming, local = self.get_plex_path_prefixes(db)
-
-        incoming_source = (
-            "env"
-            if self.is_plex_incoming_path_env_configured()
-            else (
-                "db"
-                if incoming_db
-                else ("playback" if self.get_playback_webhook_incoming_path_prefix(db) else "none")
-            )
-        )
-        local_source = (
-            "env"
-            if self.is_plex_local_path_env_configured()
-            else (
-                "db"
-                if local_db
-                else ("playback" if self.get_playback_webhook_local_path_prefix(db) else "none")
-            )
-        )
+        incoming_source, local_source = self.get_plex_path_prefix_sources(db)
 
         return {
             "plex_enabled": self.get_plex_enabled(db),
@@ -240,13 +270,13 @@ class PlexInstanceConfigMixin:
                 if self.is_plex_keep_hot_labels_env_configured()
                 else ("db" if metadata and metadata.plex_keep_hot_labels else "none")
             ),
-            "plex_protect_on_deck": self.get_plex_protect_on_deck(db),
+            "plex_protect_on_deck": self._plex_protect_on_deck_configured(db),
             "plex_protect_on_deck_source": (
                 "env"
                 if self.is_plex_protect_on_deck_env_configured()
                 else ("db" if metadata and metadata.plex_protect_on_deck is not None else "default")
             ),
-            "plex_protect_active_sessions": self.get_plex_protect_active_sessions(db),
+            "plex_protect_active_sessions": self._plex_protect_active_sessions_configured(db),
             "plex_protect_active_sessions_source": (
                 "env"
                 if self.is_plex_protect_active_sessions_env_configured()
@@ -270,47 +300,50 @@ class PlexInstanceConfigMixin:
             ),
         }
 
-    def set_plex_settings(
-        self,
-        db: Session,
-        *,
-        plex_enabled: bool | None,
-        plex_url: str | None,
-        plex_token: str | None,
-        plex_sync_interval_minutes: int,
-        incoming_path_prefix: str | None,
-        local_path_prefix: str | None,
-        plex_keep_hot_collections: str | None,
-        plex_keep_hot_labels: str | None,
-        plex_protect_on_deck: bool | None,
-        plex_protect_active_sessions: bool | None,
-    ) -> InstanceMetadata:
+    def set_plex_settings(self, db: Session, updates: dict[str, Any]) -> InstanceMetadata:
+        """Apply only the Plex settings keys present in ``updates``."""
         metadata = self._ensure_metadata(db)
-        if not self.is_plex_enabled_env_configured() and plex_enabled is not None:
-            metadata.plex_enabled = plex_enabled
-        if not self.is_plex_url_env_configured():
-            metadata.plex_url = self._validate_plex_url(plex_url)
-        if not self.is_plex_token_env_configured() and plex_token is not None:
-            metadata.plex_token = plex_token if plex_token else None
-        if not self.is_plex_sync_interval_env_configured():
-            metadata.plex_sync_interval_minutes = max(5, min(plex_sync_interval_minutes, 1440))
-        if not self.is_plex_incoming_path_env_configured():
-            metadata.plex_incoming_path_prefix = self._normalize_optional_prefix(
-                incoming_path_prefix
-            )
-        if not self.is_plex_local_path_env_configured():
-            metadata.plex_local_path_prefix = self._normalize_optional_prefix(local_path_prefix)
-        if not self.is_plex_keep_hot_collections_env_configured():
-            metadata.plex_keep_hot_collections = plex_keep_hot_collections
-        if not self.is_plex_keep_hot_labels_env_configured():
-            metadata.plex_keep_hot_labels = plex_keep_hot_labels
-        if not self.is_plex_protect_on_deck_env_configured() and plex_protect_on_deck is not None:
-            metadata.plex_protect_on_deck = plex_protect_on_deck
+        if "plex_enabled" in updates and not self.is_plex_enabled_env_configured():
+            metadata.plex_enabled = updates["plex_enabled"]
+        if "plex_url" in updates and not self.is_plex_url_env_configured():
+            metadata.plex_url = self._validate_plex_url(updates["plex_url"])
+        if "plex_token" in updates and not self.is_plex_token_env_configured():
+            token = updates["plex_token"]
+            metadata.plex_token = token if token else None
         if (
-            not self.is_plex_protect_active_sessions_env_configured()
-            and plex_protect_active_sessions is not None
+            "plex_sync_interval_minutes" in updates
+            and not self.is_plex_sync_interval_env_configured()
         ):
-            metadata.plex_protect_active_sessions = plex_protect_active_sessions
+            interval = updates["plex_sync_interval_minutes"]
+            if interval is not None:
+                metadata.plex_sync_interval_minutes = max(5, min(int(interval), 1440))
+        if "incoming_path_prefix" in updates and not self.is_plex_incoming_path_env_configured():
+            metadata.plex_incoming_path_prefix = self._normalize_optional_prefix(
+                updates["incoming_path_prefix"]
+            )
+        if "local_path_prefix" in updates and not self.is_plex_local_path_env_configured():
+            metadata.plex_local_path_prefix = self._normalize_optional_prefix(
+                updates["local_path_prefix"]
+            )
+        if (
+            "plex_keep_hot_collections" in updates
+            and not self.is_plex_keep_hot_collections_env_configured()
+        ):
+            metadata.plex_keep_hot_collections = updates["plex_keep_hot_collections"]
+        if "plex_keep_hot_labels" in updates and not self.is_plex_keep_hot_labels_env_configured():
+            metadata.plex_keep_hot_labels = updates["plex_keep_hot_labels"]
+        if (
+            "plex_protect_on_deck" in updates
+            and not self.is_plex_protect_on_deck_env_configured()
+            and updates["plex_protect_on_deck"] is not None
+        ):
+            metadata.plex_protect_on_deck = updates["plex_protect_on_deck"]
+        if (
+            "plex_protect_active_sessions" in updates
+            and not self.is_plex_protect_active_sessions_env_configured()
+            and updates["plex_protect_active_sessions"] is not None
+        ):
+            metadata.plex_protect_active_sessions = updates["plex_protect_active_sessions"]
         db.commit()
         db.refresh(metadata)
         return metadata

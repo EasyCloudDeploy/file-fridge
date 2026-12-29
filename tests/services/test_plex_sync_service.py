@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from sqlalchemy.orm import Session
 
 from app.models import FileInventory, InstanceMetadata, MonitoredPath, StorageType
+from app.services.plex_client import PlexClientError
 from app.services.plex_sync_service import PlexSyncService, _merge_last_played
 
 
@@ -97,7 +98,47 @@ def test_fetch_active_stream_paths_translate(db_session: Session):
 
 
 def test_plex_client_not_called_when_disabled(db_session: Session):
-    with patch("app.services.plex_client.PlexClient") as mock_cls:
+    with patch("app.services.plex_sync_service.PlexClient") as mock_cls:
         service = PlexSyncService()
         service.sync_metadata(db_session)
         mock_cls.assert_not_called()
+
+
+def test_plex_sync_library_failure_preserves_protection_flags(db_session: Session):
+    path = MonitoredPath(
+        name="media",
+        source_path="/hot/media",
+        check_interval_seconds=3600,
+        operation_type="symlink",
+        enabled=True,
+    )
+    db_session.add(path)
+    db_session.flush()
+    row = FileInventory(
+        path_id=path.id,
+        file_path="/hot/media/show.mkv",
+        storage_type=StorageType.HOT,
+        file_size=500,
+        file_mtime=datetime.now(tz=UTC),
+        plex_on_deck=True,
+        plex_keep_hot=True,
+    )
+    db_session.add(row)
+    metadata = InstanceMetadata(instance_uuid="uuid-plex-fail")
+    metadata.plex_enabled = True
+    metadata.plex_url = "http://127.0.0.1:32400"
+    metadata.plex_token = "tok"
+    db_session.add(metadata)
+    db_session.commit()
+
+    mock_client = MagicMock()
+    mock_client.library_sections.side_effect = PlexClientError("down")
+
+    service = PlexSyncService()
+    with patch.object(service, "build_client", return_value=mock_client):
+        result = service.sync_metadata(db_session)
+
+    db_session.refresh(row)
+    assert result.errors
+    assert row.plex_on_deck is True
+    assert row.plex_keep_hot is True

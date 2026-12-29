@@ -9,7 +9,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.models import FileInventory
+from app.models import FileInventory, FileRecord
 from app.services.instance_config_service import instance_config_service
 from app.services.plex_client import PlexClient, PlexClientError
 from app.utils.plex_paths import translate_plex_media_path
@@ -82,6 +82,10 @@ def _extract_part_paths(item: dict[str, Any]) -> list[str]:
     return paths
 
 
+def _show_rating_key(show: dict[str, Any]) -> str | int | None:
+    return show.get("ratingKey") or show.get("key")
+
+
 def _iter_metadata_items(
     client: PlexClient, sections: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -92,16 +96,20 @@ def _iter_metadata_items(
         if section_id is None:
             continue
         if section_type == "show":
-            for show in client.section_all(section_id):
-                show_key = show.get("key")
+            try:
+                shows = client.section_all(section_id)
+            except PlexClientError:
+                logger.warning("Skipping Plex show section %s", section_id)
+                continue
+            for show in shows:
+                show_key = _show_rating_key(show)
                 if show_key is None:
                     items.append(show)
                     continue
                 try:
-                    for episode in client.section_all(show_key):
-                        items.append(episode)
+                    items.extend(client.section_all_leaves(show_key))
                 except PlexClientError:
-                    logger.warning("Skipping Plex show subtree (section %s)", section_id)
+                    logger.warning("Skipping Plex show leaves (ratingKey %s)", show_key)
         elif section_type == "movie" or section_type in _MOVIE_SHOW_TYPES:
             try:
                 items.extend(client.section_all(section_id))
@@ -111,7 +119,16 @@ def _iter_metadata_items(
 
 
 def _inventory_by_path(db: Session) -> dict[str, FileInventory]:
-    return {row.file_path: row for row in db.query(FileInventory).all()}
+    rows = db.query(FileInventory).all()
+    by_path: dict[str, FileInventory] = {row.file_path: row for row in rows}
+    for record in db.query(FileRecord).all():
+        row = by_path.get(record.cold_storage_path) or by_path.get(record.original_path)
+        if row is None:
+            continue
+        for alias in (record.original_path, record.cold_storage_path):
+            if alias:
+                by_path.setdefault(alias, row)
+    return by_path
 
 
 class PlexSyncService:
@@ -173,13 +190,6 @@ class PlexSyncService:
         keep_labels = _parse_name_list(instance_config_service.get_plex_keep_hot_labels(db))
         protect_on_deck = instance_config_service.get_plex_protect_on_deck(db)
 
-        db.query(FileInventory).update(
-            {FileInventory.plex_keep_hot: False, FileInventory.plex_on_deck: False},
-            synchronize_session=False,
-        )
-
-        inventory = _inventory_by_path(db)
-
         try:
             sections = [
                 s
@@ -190,8 +200,16 @@ class PlexSyncService:
             items = _iter_metadata_items(client, sections)
         except PlexClientError as exc:
             result.errors.append(str(exc))
-            db.commit()
             return result
+
+        on_deck_items: list[dict[str, Any]] = []
+        on_deck_ok = False
+        if protect_on_deck:
+            try:
+                on_deck_items = client.on_deck()
+                on_deck_ok = True
+            except PlexClientError:
+                logger.warning("Could not fetch Plex on-deck items; existing on-deck flags kept")
 
         collection_paths: set[str] = set()
         label_paths: set[str] = set()
@@ -241,10 +259,29 @@ class PlexSyncService:
                 if protect_on_deck and view_offset_int > 0:
                     on_deck_paths.add(local_path)
 
+        if on_deck_ok:
+            for deck_item in on_deck_items:
+                for raw in _extract_part_paths(deck_item):
+                    try:
+                        on_deck_paths.add(translate_plex_media_path(raw, db))
+                    except ValueError:
+                        continue
+
+        inventory = _inventory_by_path(db)
+
+        for item in items:
+            last_viewed = _unix_to_dt(item.get("lastViewedAt"))
+            added_at = _unix_to_dt(item.get("addedAt"))
+            view_count = item.get("viewCount")
+
+            for raw in _extract_part_paths(item):
+                try:
+                    local_path = translate_plex_media_path(raw, db)
+                except ValueError:
+                    continue
                 row = inventory.get(local_path)
                 if row is None:
                     continue
-
                 row.plex_added_at = added_at or row.plex_added_at
                 if view_count is not None:
                     try:
@@ -254,16 +291,15 @@ class PlexSyncService:
                 row.last_played_at = _merge_last_played(row.last_played_at, last_viewed)
                 result.matched_files_updated += 1
 
-        if protect_on_deck:
-            try:
-                for deck_item in client.on_deck():
-                    for raw in _extract_part_paths(deck_item):
-                        try:
-                            on_deck_paths.add(translate_plex_media_path(raw, db))
-                        except ValueError:
-                            continue
-            except PlexClientError:
-                logger.warning("Could not fetch Plex on-deck items")
+        db.query(FileInventory).update(
+            {FileInventory.plex_keep_hot: False},
+            synchronize_session=False,
+        )
+        if on_deck_ok:
+            db.query(FileInventory).update(
+                {FileInventory.plex_on_deck: False},
+                synchronize_session=False,
+            )
 
         for path in collection_paths | label_paths:
             row = inventory.get(path)
@@ -271,11 +307,12 @@ class PlexSyncService:
                 row.plex_keep_hot = True
                 result.protected_keep_hot += 1
 
-        for path in on_deck_paths:
-            row = inventory.get(path)
-            if row:
-                row.plex_on_deck = True
-                result.protected_on_deck += 1
+        if on_deck_ok:
+            for path in on_deck_paths:
+                row = inventory.get(path)
+                if row:
+                    row.plex_on_deck = True
+                    result.protected_on_deck += 1
 
         db.commit()
         logger.info(

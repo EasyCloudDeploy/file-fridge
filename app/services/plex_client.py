@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -30,16 +31,22 @@ class PlexClient:
     def _get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
         url = f"{self._base_url}{path}"
         try:
-            with httpx.Client(timeout=self._timeout) as client:
-                response = client.get(
-                    url,
-                    headers=self._headers,
-                    params=params,
-                )
+            with httpx.Client(timeout=self._timeout) as client, client.stream(
+                "GET",
+                url,
+                headers=self._headers,
+                params=params,
+            ) as response:
                 response.raise_for_status()
-                if len(response.content) > _MAX_JSON_BYTES:
-                    raise PlexClientError("Plex response exceeded size limit")
-                return response.json()
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in response.iter_bytes():
+                    total += len(chunk)
+                    if total > _MAX_JSON_BYTES:
+                        raise PlexClientError("Plex response exceeded size limit")
+                    chunks.append(chunk)
+            payload = b"".join(chunks)
+            return json.loads(payload)
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "Plex HTTP error for %s: status %s",
@@ -50,7 +57,7 @@ class PlexClient:
         except httpx.RequestError as exc:
             logger.warning("Plex request failed for %s: %s", path, type(exc).__name__)
             raise PlexClientError("Could not reach Plex server") from exc
-        except ValueError as exc:
+        except (ValueError, json.JSONDecodeError) as exc:
             raise PlexClientError("Invalid Plex response") from exc
 
     def test_connection(self) -> dict[str, str | None]:
@@ -76,6 +83,14 @@ class PlexClient:
 
     def section_all(self, section_id: str | int) -> list[dict[str, Any]]:
         data = self._get(f"/library/sections/{section_id}/all")
+        return self._metadata_list(data)
+
+    def section_all_leaves(self, rating_key: str | int) -> list[dict[str, Any]]:
+        data = self._get(f"/library/metadata/{rating_key}/allLeaves")
+        return self._metadata_list(data)
+
+    @staticmethod
+    def _metadata_list(data: Any) -> list[dict[str, Any]]:
         container = data.get("MediaContainer", data) if isinstance(data, dict) else {}
         metadata = container.get("Metadata", [])
         if isinstance(metadata, dict):
@@ -84,16 +99,8 @@ class PlexClient:
 
     def on_deck(self) -> list[dict[str, Any]]:
         data = self._get("/library/onDeck")
-        container = data.get("MediaContainer", data) if isinstance(data, dict) else {}
-        metadata = container.get("Metadata", [])
-        if isinstance(metadata, dict):
-            metadata = [metadata]
-        return [m for m in metadata if isinstance(m, dict)]
+        return self._metadata_list(data)
 
     def status_sessions(self) -> list[dict[str, Any]]:
         data = self._get("/status/sessions")
-        container = data.get("MediaContainer", data) if isinstance(data, dict) else {}
-        metadata = container.get("Metadata", [])
-        if isinstance(metadata, dict):
-            metadata = [metadata]
-        return [m for m in metadata if isinstance(m, dict)]
+        return self._metadata_list(data)

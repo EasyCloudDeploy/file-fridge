@@ -296,6 +296,10 @@ class FileInventoryBase(BaseModel):
     file_atime: datetime | None = None
     file_ctime: datetime | None = None
     last_played_at: datetime | None = None
+    plex_added_at: datetime | None = None
+    plex_view_count: int | None = None
+    plex_on_deck: bool = False
+    plex_keep_hot: bool = False
     checksum: str | None = None
     file_extension: str | None = None
     mime_type: str | None = None
@@ -1221,7 +1225,7 @@ class PlexSettingsUpdate(BaseModel):
     plex_enabled: bool | None = None
     plex_url: str | None = None
     plex_token: str | None = None
-    plex_sync_interval_minutes: StrictInt = Field(60, ge=5, le=1440)
+    plex_sync_interval_minutes: StrictInt | None = Field(None, ge=5, le=1440)
     incoming_path_prefix: str | None = None
     local_path_prefix: str | None = None
     plex_keep_hot_collections: str | None = None

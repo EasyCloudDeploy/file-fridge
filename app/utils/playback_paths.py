@@ -86,6 +86,24 @@ def parse_episode_from_filename(name: str) -> EpisodeIdentity | None:
     return None
 
 
+def _episode_identities_in_filename(name: str) -> list[tuple[int, int]]:
+    identities: list[tuple[int, int]] = []
+    chained = re.finditer(
+        r"(?i)(?<![0-9])[s](\d{1,2})[ ._-]?((?:[e](\d{1,4}))+)",
+        name,
+    )
+    for match in chained:
+        season = int(match.group(1))
+        for ep_match in re.finditer(r"(?i)[e](\d{1,4})", match.group(2)):
+            identities.append((season, int(ep_match.group(1))))
+    if identities:
+        return identities
+    for pattern in _EPISODE_PATTERNS:
+        for match in pattern.finditer(name):
+            identities.append((int(match.group(1)), int(match.group(2))))
+    return identities
+
+
 def episode_filename_matches_identity(
     name: str,
     season: int,
@@ -93,9 +111,9 @@ def episode_filename_matches_identity(
     *,
     variants: set[str] | None = None,
 ) -> bool:
-    parsed = parse_episode_from_filename(name)
-    if parsed is not None:
-        return parsed.season == season and parsed.episode == episode
+    for parsed_season, parsed_episode in _episode_identities_in_filename(name):
+        if parsed_season == season and parsed_episode == episode:
+            return True
     if variants and name in variants:
         return True
     return re.search(rf"(?i)s{season:02d}e{episode:02d}", name) is not None

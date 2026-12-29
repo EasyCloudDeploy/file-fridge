@@ -34,6 +34,14 @@ def test_parse_episode_from_filename():
 
 
 @pytest.mark.unit
+def test_episode_filename_matches_multi_episode_file():
+    name = "Show.S01E01E02.mkv"
+    assert playback_paths.episode_filename_matches_identity(name, 1, 1)
+    assert playback_paths.episode_filename_matches_identity(name, 1, 2)
+    assert not playback_paths.episode_filename_matches_identity(name, 1, 3)
+
+
+@pytest.mark.unit
 def test_find_next_cold_episode_paths(tmp_path):
     season_dir = tmp_path / "season"
     season_dir.mkdir()

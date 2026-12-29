@@ -172,30 +172,26 @@ def update_plex_settings(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[dict, Depends(PermissionChecker("notifiers"))],
 ):
+    updates = body.model_dump(exclude_unset=True)
     try:
-        incoming = instance_config_service._normalize_optional_prefix(body.incoming_path_prefix)
-        local = instance_config_service._normalize_optional_prefix(body.local_path_prefix)
+        if "incoming_path_prefix" in updates:
+            updates["incoming_path_prefix"] = instance_config_service._normalize_optional_prefix(
+                updates["incoming_path_prefix"]
+            )
+        if "local_path_prefix" in updates:
+            updates["local_path_prefix"] = instance_config_service._normalize_optional_prefix(
+                updates["local_path_prefix"]
+            )
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Path prefix contains invalid null byte",
         ) from None
 
-    token_update = body.plex_token if body.plex_token != "" else None
+    if "plex_token" in updates and updates["plex_token"] == "":
+        updates["plex_token"] = None
     try:
-        instance_config_service.set_plex_settings(
-            db,
-            plex_enabled=body.plex_enabled,
-            plex_url=body.plex_url,
-            plex_token=token_update,
-            plex_sync_interval_minutes=body.plex_sync_interval_minutes,
-            incoming_path_prefix=incoming,
-            local_path_prefix=local,
-            plex_keep_hot_collections=body.plex_keep_hot_collections,
-            plex_keep_hot_labels=body.plex_keep_hot_labels,
-            plex_protect_on_deck=body.plex_protect_on_deck,
-            plex_protect_active_sessions=body.plex_protect_active_sessions,
-        )
+        instance_config_service.set_plex_settings(db, updates)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

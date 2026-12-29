@@ -218,6 +218,27 @@ def test_plex_sync_endpoint(mock_sync, notifier_client, clear_plex_env, monkeypa
     assert response.json()["matched_files_updated"] == 2
 
 
+def test_plex_put_token_only_preserves_url(notifier_client, db_session, clear_plex_env, monkeypatch):
+    monkeypatch.setattr(
+        "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
+        lambda: None,
+    )
+    notifier_client.put(
+        "/api/v1/settings/plex",
+        json={
+            "plex_enabled": True,
+            "plex_url": "http://127.0.0.1:32400",
+            "plex_sync_interval_minutes": 45,
+        },
+    )
+    response = notifier_client.put("/api/v1/settings/plex", json={"plex_token": "only-token"})
+    assert response.status_code == status.HTTP_200_OK
+    metadata = db_session.query(InstanceMetadata).first()
+    assert metadata.plex_url == "http://127.0.0.1:32400"
+    assert metadata.plex_sync_interval_minutes == 45
+    assert metadata.plex_token == "only-token"
+
+
 def test_plex_disabled_sync_rejected(notifier_client, clear_plex_env, monkeypatch):
     monkeypatch.setattr(
         "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
