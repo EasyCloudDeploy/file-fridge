@@ -2,7 +2,9 @@
 
 import hashlib
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from pathlib import Path
 
 from app.config import settings
@@ -27,6 +29,12 @@ class ChecksumVerifier:
             Hex-encoded checksum as string, or None if calculation fails
         """
         try:
+            stat_before = file_path.stat()
+        except OSError as e:
+            logger.warning(f"Failed to stat file for checksum {file_path}: {e}")
+            return None
+
+        try:
             hash_func = hashlib.new(algorithm)
             chunk_size = 65536  # 64KB chunks for memory efficiency
 
@@ -46,6 +54,25 @@ class ChecksumVerifier:
                 f"Unexpected error calculating checksum for {file_path}: {e}", exc_info=True
             )
             return None
+        finally:
+            with suppress(OSError):
+                stat_after = file_path.stat()
+                content_changed = (
+                    stat_after.st_size != stat_before.st_size
+                    or stat_after.st_mtime_ns != stat_before.st_mtime_ns
+                )
+                timestamps_unchanged = (
+                    stat_after.st_atime_ns == stat_before.st_atime_ns
+                    and stat_after.st_mtime_ns == stat_before.st_mtime_ns
+                )
+                if content_changed:
+                    if stat_after.st_atime_ns != stat_before.st_atime_ns:
+                        os.utime(
+                            file_path,
+                            ns=(stat_before.st_atime_ns, stat_after.st_mtime_ns),
+                        )
+                elif not timestamps_unchanged:
+                    os.utime(file_path, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
 
     @staticmethod
     def verify_checksum(file_path: Path, expected_checksum: str, algorithm: str = "sha256") -> bool:

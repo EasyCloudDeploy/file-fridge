@@ -180,6 +180,7 @@ class CriterionType(str, enum.Enum):
 
     MTIME = "mtime"  # Modification time
     ATIME = "atime"  # Access time
+    LAST_PLAYED = "last_played"  # Playback time from Plex/Tautulli webhooks
     CTIME = "ctime"  # Change time
     SIZE = "size"
     NAME = "name"
@@ -444,6 +445,7 @@ class FileInventory(Base):
     file_mtime = Column(DateTime(timezone=True), nullable=False, index=True)  # Indexed for sorting
     file_atime = Column(DateTime(timezone=True), nullable=True, index=True)  # Indexed for sorting
     file_ctime = Column(DateTime(timezone=True), nullable=True)  # File change/creation time
+    last_played_at = Column(DateTime(timezone=True), nullable=True)
     checksum = Column(
         String, nullable=True, index=True
     )  # SHA256 hash for deduplication and verification

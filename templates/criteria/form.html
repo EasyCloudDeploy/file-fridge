@@ -44,6 +44,7 @@
                                     <option value="">Select a type...</option>
                                     <option value="mtime">Modification Time (mtime)</option>
                                     <option value="atime">Access Time (atime)</option>
+                                    <option value="last_played">Last Played (Plex/Tautulli)</option>
                                     <option value="ctime">Change Time (ctime)</option>
                                     <option value="size">File Size</option>
                                     <option value="name">Filename (case-sensitive)</option>
@@ -87,6 +88,9 @@
                                         </span>
                                         <span id="atime-help" style="display: none;">
                                             Minutes since access (e.g., "30" to keep files accessed within the last 30 minutes)
+                                        </span>
+                                        <span id="last_played-help" style="display: none;">
+                                            Minutes since last Plex/Tautulli playback (e.g., "86400" to keep titles played in the last 60 days). Files with no playback history do not match &lt; and can move to cold storage.
                                         </span>
                                         <span id="ctime-help" style="display: none;">
                                             Minutes since change (e.g., "30" to keep files changed within the last 30 minutes)
@@ -144,6 +148,7 @@
                         <ul class="list-unstyled mb-0">
                             <li><strong>Keep files modified in the last 30 minutes (move older to cold):</strong> Type: mtime, Operator: &lt;, Value: 30</li>
                             <li><strong>Keep files accessed in the last 1 day (1440 minutes) (move older to cold):</strong> Type: atime, Operator: &lt;, Value: 1440</li>
+                            <li><strong>Keep titles played in the last 60 days (move unplayed/older to cold):</strong> Type: last_played, Operator: &lt;, Value: 86400</li>
                             <li><strong>Keep files smaller than 1GB (move larger files to cold):</strong> Type: size, Operator: &lt;, Value: 1G</li>
                             <li><strong>Keep only .log files in hot storage (move all other files to cold):</strong> Type: name, Operator: matches, Value: *.log</li>
                             <li><strong>Keep only regular files in hot storage (move directories/links to cold):</strong> Type: type, Operator: =, Value: f</li>

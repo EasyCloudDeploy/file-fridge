@@ -9,9 +9,8 @@ import re
 import stat
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import List, Optional
 
 from app.models import Criteria, CriterionType, Operator
 
@@ -23,8 +22,12 @@ class CriteriaMatcher:
 
     @staticmethod
     def match_file(
-        file_path: Path, criteria: List[Criteria], actual_file_path: Optional[Path] = None
-    ) -> tuple[bool, List[int]]:
+        file_path: Path,
+        criteria: list[Criteria],
+        actual_file_path: Path | None = None,
+        *,
+        last_played_at: datetime | None = None,
+    ) -> tuple[bool, list[int]]:
         """
         Evaluates if a file matches the criteria (is ACTIVE and should be kept in HOT storage).
 
@@ -52,15 +55,26 @@ class CriteriaMatcher:
             stat_info = stat_path.stat()
 
             # Simple, direct criteria evaluation
-            return CriteriaMatcher._check_criteria(file_path, stat_info, enabled_criteria, "file")
+            return CriteriaMatcher._check_criteria(
+                file_path,
+                stat_info,
+                enabled_criteria,
+                "file",
+                last_played_at=last_played_at,
+            )
         except (OSError, FileNotFoundError) as e:
             logger.debug(f"File {file_path}: Cannot stat - {e}")
             return False, []
 
     @staticmethod
     def _check_criteria(
-        file_path: Path, stat_info: os.stat_result, criteria: List[Criteria], context: str = "file"
-    ) -> tuple[bool, List[int]]:
+        file_path: Path,
+        stat_info: os.stat_result,
+        criteria: list[Criteria],
+        context: str = "file",
+        *,
+        last_played_at: datetime | None = None,
+    ) -> tuple[bool, list[int]]:
         """
         Check if a file (or symlink) matches all criteria.
 
@@ -77,7 +91,9 @@ class CriteriaMatcher:
         logger.debug(f"File {file_path}: Evaluating {len(criteria)} enabled criteria ({context})")
 
         for criterion in criteria:
-            matches = CriteriaMatcher._match_criterion(file_path, stat_info, criterion)
+            matches = CriteriaMatcher._match_criterion(
+                file_path, stat_info, criterion, last_played_at=last_played_at
+            )
             if matches:
                 logger.debug(
                     f"File {file_path}: ✓ Criterion {criterion.id} ({criterion.criterion_type.value} {criterion.operator.value} {criterion.value}) MATCHED ({context})"
@@ -116,12 +132,28 @@ class CriteriaMatcher:
 
         logger.debug(
             f"File {file_path}: Final atime for criteria check: "
-            f"{datetime.fromtimestamp(atime, tz=timezone.utc)} (source: {used_source})"
+            f"{datetime.fromtimestamp(atime, tz=UTC)} (source: {used_source})"
         )
         return CriteriaMatcher._match_time(atime, operator, value, "atime")
 
     @staticmethod
-    def _match_criterion(file_path: Path, stat_info: os.stat_result, criterion: Criteria) -> bool:
+    def _match_last_played(last_played_at: datetime | None, operator: Operator, value: str) -> bool:
+        """Match playback-time criteria; NULL last_played_at never matches '<' (keep-unplayed logic)."""
+        if last_played_at is None:
+            return False
+        ts = last_played_at
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        return CriteriaMatcher._match_time(ts.timestamp(), operator, value, "last_played")
+
+    @staticmethod
+    def _match_criterion(
+        file_path: Path,
+        stat_info: os.stat_result,
+        criterion: Criteria,
+        *,
+        last_played_at: datetime | None = None,
+    ) -> bool:
         """Match a single criterion."""
         criterion_type = criterion.criterion_type
         operator = criterion.operator
@@ -131,6 +163,8 @@ class CriteriaMatcher:
             return CriteriaMatcher._match_time(stat_info.st_mtime, operator, value, "mtime")
         if criterion_type == CriterionType.ATIME:
             return CriteriaMatcher._handle_atime_criterion(file_path, stat_info, operator, value)
+        if criterion_type == CriterionType.LAST_PLAYED:
+            return CriteriaMatcher._match_last_played(last_played_at, operator, value)
         if criterion_type == CriterionType.CTIME:
             return CriteriaMatcher._match_time(stat_info.st_ctime, operator, value, "ctime")
         if criterion_type == CriterionType.SIZE:
@@ -302,7 +336,7 @@ class CriteriaMatcher:
                 return False
 
     @staticmethod
-    def _parse_mdls_date(date_str: str) -> Optional[float]:
+    def _parse_mdls_date(date_str: str) -> float | None:
         """Parse macOS mdls date string into Unix timestamp."""
         if not date_str or date_str == "(null)":
             return None
@@ -321,16 +355,14 @@ class CriteriaMatcher:
                         return dt_naive.timestamp()
             else:
                 # No timezone info, assume UTC
-                dt_naive = datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S").replace(
-                    tzinfo=timezone.utc
-                )
+                dt_naive = datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
                 return dt_naive.timestamp()
         except ValueError:
             return None
         return None
 
     @staticmethod
-    def _get_macos_last_open_time(file_path: Path) -> Optional[float]:
+    def _get_macos_last_open_time(file_path: Path) -> float | None:
         """
         Get macOS "Last Open" time from extended attributes or Spotlight metadata.
 

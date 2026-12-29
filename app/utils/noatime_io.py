@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import platform
 from pathlib import Path
 from typing import IO, Union
+
+logger = logging.getLogger(__name__)
 
 PathLike = Union[str, Path]
 
@@ -33,6 +36,12 @@ def open_readonly_noatime(path: PathLike, buffering: int = -1) -> IO[bytes]:
                 raise
         except OSError as exc:
             if exc.errno in (errno.EPERM, errno.EINVAL, errno.ENOSYS):
+                logger.debug(
+                    "O_NOATIME unavailable for %s (%s); falling back to normal read "
+                    "(this may update atime)",
+                    file_path,
+                    exc,
+                )
                 return file_path.open("rb", buffering=buffering)
             raise
     return file_path.open("rb", buffering=buffering)

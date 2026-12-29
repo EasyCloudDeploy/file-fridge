@@ -1,5 +1,6 @@
 """Unified file workflow service - scanning, moving, and inventory management."""
 
+import errno
 import fnmatch
 import json
 import logging
@@ -56,6 +57,11 @@ from app.utils.safe_thaw_move import (
     SafeThawChecksumError,
     SafeThawMoveError,
     move_regular_file_to_hot_noclobber,
+)
+from app.utils.thaw_disk_reserve import (
+    InsufficientHotDiskSpaceError,
+    ThawBatchState,
+    scan_thaw_disk_guard,
 )
 
 logger = logging.getLogger(__name__)
@@ -154,58 +160,7 @@ class FileWorkflowService:
                 total_files_to_process = len(matching_files) + len(files_to_thaw)
                 scan_progress_manager.update_total_files(path_id, total_files_to_process)
 
-                # Process thawing
-                if files_to_thaw:
-                    logger.info(f"Processing {len(files_to_thaw)} files to thaw")
-                    validated_max = (
-                        path.max_concurrent_migrations
-                        if path.max_concurrent_migrations and path.max_concurrent_migrations > 0
-                        else 1
-                    )
-                    max_workers = max(
-                        1, min(validated_max, len(files_to_thaw), MAX_CONCURRENT_MIGRATIONS_CAP)
-                    )
-                    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                        future_to_thaw = {
-                            executor.submit(
-                                self._thaw_single_file, symlink_path, cold_path, path
-                            ): (
-                                symlink_path,
-                                cold_path,
-                            )
-                            for symlink_path, cold_path in files_to_thaw
-                        }
-                        for future in as_completed(future_to_thaw):
-                            _symlink_path, cold_path = future_to_thaw[future]
-                            try:
-                                thaw_result = future.result()
-                                if thaw_result["success"]:
-                                    results["files_moved"] += 1
-                                else:
-                                    results["errors"].append(thaw_result["error"])
-                            except Exception as e:
-                                results["errors"].append(f"Exception thawing {cold_path}: {e!s}")
-
-                            # Check for stop request after each completed thaw
-                            if scan_progress_manager.is_stop_requested(path_id):
-                                logger.info(
-                                    "Stop requested during thaw phase for path %s,"
-                                    " cancelling remaining operations",
-                                    path_id,
-                                )
-                                for f in future_to_thaw:
-                                    f.cancel()
-                                break
-
-                # Bail out early if stop was requested during thaw phase
-                if scan_progress_manager.is_stop_requested(path_id):
-                    scan_progress_manager.finish_scan(path_id, status="stopped")
-                    path.last_scan_at = datetime.now(tz=UTC)
-                    path.last_scan_status = ScanStatus.STOPPED
-                    db.commit()
-                    return results
-
-                # Process moves to cold storage
+                # Process moves to cold storage first to free hot space before thaws
                 if matching_files:
                     logger.info(f"Processing {len(matching_files)} files to cold storage")
                     validated_max = (
@@ -247,6 +202,21 @@ class FileWorkflowService:
                                 break
 
                 # Bail out early if stop was requested during freeze phase
+                if scan_progress_manager.is_stop_requested(path_id):
+                    scan_progress_manager.finish_scan(path_id, status="stopped")
+                    path.last_scan_at = datetime.now(tz=UTC)
+                    path.last_scan_status = ScanStatus.STOPPED
+                    db.commit()
+                    return results
+
+                if files_to_thaw:
+                    thaw_errors = self._process_thaw_batch(path_id, path, files_to_thaw)
+                    results["files_moved"] += thaw_errors.get("moved", 0)
+                    if thaw_errors.get("errors"):
+                        results["errors"].extend(thaw_errors["errors"])
+                    if thaw_errors.get("abort_summary"):
+                        results["errors"].append(thaw_errors["abort_summary"])
+
                 if scan_progress_manager.is_stop_requested(path_id):
                     scan_progress_manager.finish_scan(path_id, status="stopped")
                     path.last_scan_at = datetime.now(tz=UTC)
@@ -409,6 +379,11 @@ class FileWorkflowService:
             if backend.backend_name() == "local":
                 cold_roots.append(Path(location.path))
 
+        last_played_by_path = {
+            row.file_path: row.last_played_at
+            for row in db.query(FileInventory).filter(FileInventory.path_id == path.id).all()
+        }
+
         # Scan hot storage
         file_count = 0
         for entry in self._recursive_scandir(source_path):
@@ -469,7 +444,11 @@ class FileWorkflowService:
 
             try:
                 is_active, matched_ids = CriteriaMatcher.match_file(
-                    file_path, path.criteria, actual_file_path
+                    file_path,
+                    path.criteria,
+                    actual_file_path,
+                    last_played_at=last_played_by_path.get(str(file_path))
+                    or last_played_by_path.get(entry.path),
                 )
                 if is_active:
                     if is_symlink_to_cold and actual_file_path:
@@ -791,6 +770,78 @@ class FileWorkflowService:
             return None
         return location
 
+    def _process_thaw_batch(
+        self,
+        path_id: int,
+        path: MonitoredPath,
+        files_to_thaw: list[tuple],
+    ) -> dict:
+        """Thaw cold files with hot-disk guards and batch abort on ENOSPC."""
+        logger.info("Processing %s files to thaw (after freeze phase)", len(files_to_thaw))
+        batch_state = ThawBatchState()
+        moved = 0
+        errors: list[str] = []
+        abort_summary: str | None = None
+
+        validated_max = (
+            path.max_concurrent_migrations
+            if path.max_concurrent_migrations and path.max_concurrent_migrations > 0
+            else 1
+        )
+        max_workers = max(1, min(validated_max, len(files_to_thaw), MAX_CONCURRENT_MIGRATIONS_CAP))
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_thaw: dict = {}
+            for symlink_path, cold_path in files_to_thaw:
+                if batch_state.is_aborted():
+                    batch_state.note_skipped()
+                    continue
+                future = executor.submit(
+                    self._thaw_single_file,
+                    symlink_path,
+                    cold_path,
+                    path,
+                    thaw_batch_state=batch_state,
+                    use_scan_disk_guard=True,
+                )
+                future_to_thaw[future] = (symlink_path, cold_path)
+
+            for future in as_completed(future_to_thaw):
+                _symlink_path, cold_path = future_to_thaw[future]
+                try:
+                    thaw_result = future.result()
+                    if thaw_result.get("batch_aborted"):
+                        if thaw_result.get("error") and thaw_result["error"] not in errors:
+                            errors.append(thaw_result["error"])
+                        continue
+                    if thaw_result["success"]:
+                        if not thaw_result.get("skipped"):
+                            moved += 1
+                    elif thaw_result.get("error"):
+                        errors.append(thaw_result["error"])
+                except Exception as e:
+                    errors.append(f"Exception thawing {cold_path}: {e!s}")
+
+                if scan_progress_manager.is_stop_requested(path_id):
+                    logger.info(
+                        "Stop requested during thaw phase for path %s, cancelling remaining operations",
+                        path_id,
+                    )
+                    for pending in future_to_thaw:
+                        pending.cancel()
+                    break
+
+        if batch_state.is_aborted():
+            reason = batch_state.abort_reason or "Hot disk space exhausted during thaw batch"
+            skipped = batch_state.skipped_after_abort
+            abort_summary = (
+                f"Thaw batch aborted: {reason}. "
+                f"Skipped {skipped} remaining thaw candidate(s) in this scan."
+            )
+            logger.warning(abort_summary)
+
+        return {"moved": moved, "errors": errors, "abort_summary": abort_summary}
+
     def _thaw_single_file(
         self,
         symlink_path,
@@ -798,6 +849,8 @@ class FileWorkflowService:
         path: MonitoredPath,
         *,
         skip_open_file_check: bool = False,
+        thaw_batch_state: ThawBatchState | None = None,
+        use_scan_disk_guard: bool = False,
     ) -> dict:
         """Thaw a single file (move back from cold to hot storage)."""
         result = {
@@ -805,11 +858,23 @@ class FileWorkflowService:
             "symlink_path": str(symlink_path),
             "cold_storage_path": str(cold_storage_path),
             "error": None,
+            "batch_aborted": False,
+            "skipped": False,
         }
+
+        if thaw_batch_state and thaw_batch_state.is_aborted():
+            thaw_batch_state.note_skipped()
+            result["success"] = True
+            result["skipped"] = True
+            result["batch_aborted"] = True
+            return result
 
         db = SessionFactory()
         operation_id = None
         path_id = path.id
+        reserved_bytes = 0
+        remaining_reserved = 0
+        hot_root = Path(path.source_path)
         try:
             hot_path = Path(str(symlink_path))
             cold_reference = str(cold_storage_path)
@@ -832,6 +897,23 @@ class FileWorkflowService:
             else:
                 file_size = inventory_entry.file_size if inventory_entry else 0
 
+            if use_scan_disk_guard:
+                try:
+                    reserve_bytes = file_size
+                    if inventory_entry and inventory_entry.is_encrypted:
+                        reserve_bytes = file_size * 2
+                    reserved_bytes = scan_thaw_disk_guard.try_reserve(hot_root, reserve_bytes)
+                    remaining_reserved = reserved_bytes
+                except InsufficientHotDiskSpaceError as disk_err:
+                    if thaw_batch_state:
+                        thaw_batch_state.abort(str(disk_err))
+                    result["error"] = str(disk_err)
+                    result["batch_aborted"] = True
+                    return result
+                except ValueError as disk_err:
+                    result["error"] = str(disk_err)
+                    return result
+
             operation_id = scan_progress_manager.start_file_operation(
                 path_id,
                 hot_path.name,
@@ -841,8 +923,18 @@ class FileWorkflowService:
                 destination_path=str(hot_path),
             )
 
+            last_progress = 0
+
             def progress_callback(bytes_transferred: int):
+                nonlocal last_progress, remaining_reserved
                 scan_progress_manager.update_file_progress(path_id, operation_id, bytes_transferred)
+                if use_scan_disk_guard and remaining_reserved > 0:
+                    delta = max(0, bytes_transferred - last_progress)
+                    last_progress = bytes_transferred
+                    if delta:
+                        acknowledged = min(delta, remaining_reserved)
+                        scan_thaw_disk_guard.acknowledge_write(hot_root, acknowledged)
+                        remaining_reserved -= acknowledged
 
             file_record = (
                 db.query(FileRecord)
@@ -989,6 +1081,21 @@ class FileWorkflowService:
                         path_id, operation_id, "move_to_hot", success=True
                     )
                     return result
+                except OSError as local_thaw_error:
+                    if local_thaw_error.errno == errno.ENOSPC:
+                        message = f"Failed to move file back {cold_reference}: {local_thaw_error!s}"
+                        if thaw_batch_state:
+                            thaw_batch_state.abort(message)
+                        result["error"] = message
+                        result["batch_aborted"] = True
+                    else:
+                        result["error"] = (
+                            f"Failed to move file back {cold_reference}: {local_thaw_error!s}"
+                        )
+                    scan_progress_manager.complete_file_operation(
+                        path_id, operation_id, "move_to_hot", success=False, error=result["error"]
+                    )
+                    return result
                 except Exception as local_thaw_error:
                     result["error"] = (
                         f"Failed to move file back {cold_reference}: {local_thaw_error!s}"
@@ -1017,6 +1124,9 @@ class FileWorkflowService:
                     inventory_entry.status = old_status
                     db.commit()
                 result["error"] = error or f"Failed to move file back {cold_reference}"
+                if thaw_batch_state and error and "space" in error.lower():
+                    thaw_batch_state.abort(result["error"])
+                    result["batch_aborted"] = True
                 scan_progress_manager.complete_file_operation(
                     path_id, operation_id, "move_to_hot", success=False, error=result["error"]
                 )
@@ -1036,6 +1146,8 @@ class FileWorkflowService:
                 )
             return result
         finally:
+            if use_scan_disk_guard and remaining_reserved:
+                scan_thaw_disk_guard.release(hot_root, remaining_reserved)
             db.close()
 
     @staticmethod
@@ -1165,7 +1277,10 @@ class FileWorkflowService:
                 backend = get_backend(location)
                 if backend.backend_name() == "local" and Path(cold_reference).exists():
                     is_active, _ = CriteriaMatcher.match_file(
-                        hot_path, path.criteria, Path(cold_reference)
+                        hot_path,
+                        path.criteria,
+                        Path(cold_reference),
+                        last_played_at=entry.last_played_at,
                     )
                 else:
                     is_active, _ = self._match_inventory_criteria(
@@ -1221,6 +1336,10 @@ class FileWorkflowService:
                     CriteriaMatcher._match_time(timestamp, operator, value, "atime")
                     if timestamp is not None
                     else False
+                )
+            elif criterion_type == CriterionType.LAST_PLAYED:
+                matches = CriteriaMatcher._match_last_played(
+                    inventory_entry.last_played_at, operator, value
                 )
             elif criterion_type == CriterionType.CTIME:
                 dt = inventory_entry.file_ctime
@@ -1825,10 +1944,24 @@ class FileWorkflowService:
                     touched_entries.append(entry)
 
                     updated = False
+
+                    def _normalize_ts(value: datetime | None) -> datetime | None:
+                        if value is None:
+                            return None
+                        if value.tzinfo is None:
+                            return value.replace(tzinfo=UTC)
+                        return value
+
+                    timestamps_changed = (
+                        _normalize_ts(entry.file_mtime) != info["mtime"]
+                        or _normalize_ts(entry.file_atime) != info["atime"]
+                        or _normalize_ts(entry.file_ctime) != info["ctime"]
+                    )
                     if (
                         entry.file_size != info["size"]
                         or entry.status != FileStatus.ACTIVE
                         or entry.storage_type != tier
+                        or timestamps_changed
                     ):
                         entry.file_size = info["size"]
                         entry.file_mtime = info["mtime"]

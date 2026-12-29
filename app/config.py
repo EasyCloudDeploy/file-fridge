@@ -168,6 +168,10 @@ class Settings(BaseSettings):
     # Maximum request body size for webhook payloads (bytes)
     playback_webhook_max_body_bytes: int = 262_144
 
+    # Minimum free bytes to keep on hot storage when thawning files during scans (default 1 GiB)
+    # Override via HOT_THAW_DISK_SAFETY_RESERVE_BYTES
+    hot_thaw_disk_safety_reserve_bytes: int = 1024 * 1024 * 1024
+
     @model_validator(mode="after")
     def read_version_file(self):
         """Read version from VERSION file if app_version is still default and file exists."""

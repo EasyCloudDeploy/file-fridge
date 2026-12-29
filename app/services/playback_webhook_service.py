@@ -14,6 +14,7 @@ from app.models import ColdStorageLocation, FileInventory, FileRecord, Monitored
 from app.services.cold_storage_backends import get_backend
 from app.services.file_workflow_service import FileWorkflowService
 from app.services.instance_config_service import instance_config_service
+from app.services.inventory_playback import touch_last_played_for_paths
 from app.services.playback_thaw_queue import playback_thaw_queue
 from app.services.playback_webhook_parser import ParsedPlaybackEvent
 from app.utils.cold_path_mapping import relative_path_under_root, resolve_hot_path_for_cold_file
@@ -57,7 +58,10 @@ class PlaybackWebhookService:
                 dropped=[],
             )
 
-        cold_paths, skipped = self._resolve_cold_paths(db, event)
+        cold_paths, skipped, playback_paths = self._resolve_cold_paths(db, event)
+        if playback_paths:
+            touch_last_played_for_paths(db, playback_paths)
+
         if not cold_paths:
             return PlaybackWebhookResult(
                 accepted=True,
@@ -109,7 +113,7 @@ class PlaybackWebhookService:
             if binding is None:
                 logger.info("Playback thaw: no monitored path for %s", cold_path)
                 return
-            monitored_path, location, hot_path = binding
+            monitored_path, _location, hot_path = binding
             self._workflow._thaw_single_file(
                 hot_path,
                 cold_path,
@@ -155,29 +159,50 @@ class PlaybackWebhookService:
 
     def _resolve_cold_paths(
         self, db: Session, event: ParsedPlaybackEvent
-    ) -> tuple[list[Path], list[str]]:
+    ) -> tuple[list[Path], list[str], list[str]]:
         skipped: list[str] = []
+        playback_paths: list[str] = []
         if event.file_path:
             try:
                 translated = translate_incoming_playback_path(event.file_path, db)
             except ValueError:
                 skipped.append("invalid_path")
-                return [], skipped
-            cold_candidate = Path(translated)
+                return [], skipped, playback_paths
+            path_candidate = Path(translated)
+            if self._is_file_on_hot_storage(db, path_candidate) and self._hot_already_has_file(
+                path_candidate
+            ):
+                inventory_path = self._inventory_path_for_resolved_hot_file(
+                    db, path_candidate
+                ) or str(path_candidate)
+                playback_paths.append(inventory_path)
+                skipped.append(f"already_hot:{path_candidate}")
+                return [], skipped, playback_paths
+
+            cold_candidate = path_candidate
             binding = self._binding_for_cold_path(db, cold_candidate)
             if binding is None:
                 skipped.append(translated)
-                return [], skipped
-            monitored_path, location, hot_path = binding
+                return [], skipped, playback_paths
+            _monitored_path, _location, hot_path = binding
+            inventory_hot = self._inventory_path_for_resolved_hot_file(db, hot_path)
+            playback_paths.extend(
+                {
+                    translated,
+                    inventory_hot or str(hot_path),
+                    str(cold_candidate.resolve()),
+                }
+            )
             if self._hot_already_has_file(hot_path):
                 skipped.append(f"already_hot:{hot_path}")
-                return [], skipped
-            return [cold_candidate.resolve()], skipped
+                return [], skipped, playback_paths
+            return [cold_candidate.resolve()], skipped, playback_paths
 
-        metadata_matches = self._resolve_from_metadata(db, event)
-        if not metadata_matches:
+        thaw_paths, meta_playback = self._resolve_from_metadata(db, event)
+        playback_paths.extend(meta_playback)
+        if not thaw_paths and not meta_playback:
             skipped.append("metadata_unmatched")
-        return metadata_matches, skipped
+        return thaw_paths, skipped, playback_paths
 
     def _hot_already_has_file(self, hot_path: Path) -> bool:
         try:
@@ -185,28 +210,66 @@ class PlaybackWebhookService:
         except OSError:
             return False
 
-    def _resolve_from_metadata(self, db: Session, event: ParsedPlaybackEvent) -> list[Path]:
+    def _inventory_path_for_resolved_hot_file(self, db: Session, hot_path: Path) -> str | None:
+        """Return inventory-style path under the monitored hot root (symlink-safe spelling)."""
+        try:
+            resolved = hot_path.resolve()
+        except OSError:
+            return None
+        for monitored_path in db.query(MonitoredPath).filter(MonitoredPath.enabled.is_(True)).all():
+            hot_root = Path(monitored_path.source_path)
+            try:
+                hot_root_resolved = hot_root.resolve()
+            except OSError:
+                continue
+            relative = relative_path_under_root(resolved, hot_root_resolved)
+            if relative is not None:
+                return str(hot_root / relative)
+        return str(resolved)
+
+    def _is_file_on_hot_storage(self, db: Session, file_path: Path) -> bool:
+        try:
+            resolved = file_path.resolve()
+        except OSError:
+            return False
+        for monitored_path in db.query(MonitoredPath).filter(MonitoredPath.enabled.is_(True)):
+            hot_root = Path(monitored_path.source_path)
+            try:
+                hot_root.resolve()
+            except OSError:
+                continue
+            if relative_path_under_root(resolved, hot_root.resolve()) is not None:
+                return True
+        return False
+
+    def _resolve_from_metadata(
+        self, db: Session, event: ParsedPlaybackEvent
+    ) -> tuple[list[Path], list[str]]:
         if event.media_type == "episode" or (
             event.season_num is not None and event.episode_num is not None
         ):
             return self._resolve_episode_metadata(db, event)
         if event.media_type == "movie" or event.title:
             return self._resolve_movie_metadata(db, event)
-        return []
+        return [], []
 
-    def _resolve_movie_metadata(self, db: Session, event: ParsedPlaybackEvent) -> list[Path]:
+    def _resolve_movie_metadata(
+        self, db: Session, event: ParsedPlaybackEvent
+    ) -> tuple[list[Path], list[str]]:
         if not event.title:
-            return []
+            return [], []
         needle = self._normalize_match_string(event.title)
-        return self._search_cold_filenames(
+        return self._search_inventory_for_playback(
             db, lambda name: needle in self._normalize_match_string(name)
         )
 
-    def _resolve_episode_metadata(self, db: Session, event: ParsedPlaybackEvent) -> list[Path]:
+    def _resolve_episode_metadata(
+        self, db: Session, event: ParsedPlaybackEvent
+    ) -> tuple[list[Path], list[str]]:
         season = event.season_num
         episode = event.episode_num
         if season is None or episode is None:
-            return []
+            return [], []
 
         variants: set[str] = set()
         for ext in (".mkv", ".mp4", ".avi", ".m4v", ".wmv"):
@@ -224,27 +287,34 @@ class PlaybackWebhookService:
                 return False
             return True
 
-        return self._search_cold_filenames(db, matches)
+        return self._search_inventory_for_playback(db, matches)
 
-    def _search_cold_filenames(self, db: Session, predicate) -> list[Path]:
-        results: list[Path] = []
-        inv_rows = (
-            db.query(FileInventory).filter(FileInventory.storage_type == StorageType.COLD).all()
-        )
+    def _search_inventory_for_playback(
+        self, db: Session, predicate
+    ) -> tuple[list[Path], list[str]]:
+        """Resolve playback timestamps for hot or cold inventory; thaw only when needed."""
+        thaw_candidates: list[Path] = []
+        playback_paths: list[str] = []
+        inv_rows = db.query(FileInventory).all()
         for row in inv_rows:
             path = Path(row.file_path)
             if not predicate(path.name):
+                continue
+            playback_paths.append(row.file_path)
+            if row.storage_type != StorageType.COLD:
                 continue
             binding = self._binding_for_cold_path(db, path)
             if binding is None:
                 continue
             _, _, hot_path = binding
+            inventory_hot = self._inventory_path_for_resolved_hot_file(db, hot_path)
+            if inventory_hot:
+                playback_paths.append(inventory_hot)
             if self._hot_already_has_file(hot_path):
                 continue
-            results.append(path.resolve())
-            return results
+            thaw_candidates.append(path.resolve())
+            return thaw_candidates, list(dict.fromkeys(playback_paths))
 
-        # Fallback: scan cold storage roots (single directory depth via inventory only first)
         record_rows = db.query(FileRecord).all()
         for row in record_rows:
             if not row.cold_storage_path:
@@ -254,14 +324,18 @@ class PlaybackWebhookService:
                 continue
             if not predicate(path.name):
                 continue
+            playback_paths.append(str(path))
             binding = self._binding_for_cold_path(db, path)
             if binding is None:
                 continue
             _, _, hot_path = binding
+            inventory_hot = self._inventory_path_for_resolved_hot_file(db, hot_path)
+            if inventory_hot:
+                playback_paths.append(inventory_hot)
             if self._hot_already_has_file(hot_path):
-                continue
-            return [path.resolve()]
-        return results
+                return [], list(dict.fromkeys(playback_paths))
+            return [path.resolve()], list(dict.fromkeys(playback_paths))
+        return thaw_candidates, list(dict.fromkeys(playback_paths))
 
     @staticmethod
     def _normalize_match_string(value: str) -> str:
