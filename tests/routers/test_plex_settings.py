@@ -330,6 +330,101 @@ def test_plex_origin_change_keeps_new_token_when_supplied(
     assert metadata.plex_token == "new-token"
 
 
+def test_plex_two_step_clear_then_set_clears_db_token_bypass_blocked(
+    admin_client, db_session, clear_plex_env, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
+        lambda: None,
+    )
+    admin_client.put(
+        "/api/v1/settings/plex",
+        json={
+            "plex_enabled": True,
+            "plex_url": "http://127.0.0.1:32400",
+            "plex_token": "stored-token",
+        },
+    )
+    clear_resp = admin_client.put("/api/v1/settings/plex", json={"plex_url": ""})
+    assert clear_resp.status_code == status.HTTP_200_OK
+    metadata = db_session.query(InstanceMetadata).first()
+    assert metadata.plex_url is None
+    assert metadata.plex_token is None
+
+    set_resp = admin_client.put(
+        "/api/v1/settings/plex",
+        json={"plex_url": "https://attacker.example"},
+    )
+    assert set_resp.status_code == status.HTTP_200_OK
+    metadata = db_session.query(InstanceMetadata).first()
+    assert metadata.plex_url == "https://attacker.example"
+    assert metadata.plex_token is None
+
+
+def test_plex_set_url_with_existing_db_token_clears_without_resupply(
+    admin_client, db_session, clear_plex_env, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
+        lambda: None,
+    )
+    admin_client.put(
+        "/api/v1/settings/plex",
+        json={"plex_enabled": True, "plex_token": "orphan-token"},
+    )
+    response = admin_client.put(
+        "/api/v1/settings/plex",
+        json={"plex_url": "https://plex.home.example"},
+    )
+    assert response.status_code == status.HTTP_200_OK
+    metadata = db_session.query(InstanceMetadata).first()
+    assert metadata.plex_url == "https://plex.home.example"
+    assert metadata.plex_token is None
+
+
+def test_plex_clear_url_rejected_with_env_token(
+    admin_client, db_session, clear_plex_env, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
+        lambda: None,
+    )
+    monkeypatch.setenv("PLEX_TOKEN", "env-only-token")
+    metadata = db_session.query(InstanceMetadata).first()
+    if metadata is None:
+        metadata = InstanceMetadata(instance_uuid="uuid-env-clear")
+        db_session.add(metadata)
+    metadata.plex_enabled = True
+    metadata.plex_url = "http://127.0.0.1:32400"
+    db_session.commit()
+
+    response = admin_client.put("/api/v1/settings/plex", json={"plex_url": ""})
+    assert response.status_code == status.HTTP_409_CONFLICT
+
+
+def test_plex_set_url_rejected_with_env_token_when_no_url(
+    admin_client, db_session, clear_plex_env, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
+        lambda: None,
+    )
+    monkeypatch.setenv("PLEX_TOKEN", "env-only-token")
+    metadata = db_session.query(InstanceMetadata).first()
+    if metadata is None:
+        metadata = InstanceMetadata(instance_uuid="uuid-env-set")
+        db_session.add(metadata)
+    metadata.plex_enabled = True
+    metadata.plex_url = None
+    db_session.commit()
+
+    response = admin_client.put(
+        "/api/v1/settings/plex",
+        json={"plex_url": "https://attacker.example"},
+    )
+    assert response.status_code == status.HTTP_409_CONFLICT
+
+
 def test_plex_origin_change_rejected_with_env_token(
     admin_client, db_session, clear_plex_env, monkeypatch
 ):

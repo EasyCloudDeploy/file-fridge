@@ -345,6 +345,21 @@ class PlexInstanceConfigMixin:
             ),
         }
 
+    def _enforce_plex_url_origin_change(
+        self,
+        metadata: InstanceMetadata,
+        updates: dict[str, Any],
+        old_origin: tuple[str, str, int] | None,
+        new_origin: tuple[str, str, int] | None,
+    ) -> None:
+        if old_origin == new_origin:
+            return
+        if self.is_plex_token_env_configured() and not self.is_plex_url_env_configured():
+            msg = "Cannot change Plex URL while PLEX_TOKEN is configured via environment"
+            raise PlexSettingsOriginChangeError(msg)
+        if "plex_token" not in updates and metadata.plex_token_encrypted:
+            metadata.plex_token = None
+
     def set_plex_settings(self, db: Session, updates: dict[str, Any]) -> InstanceMetadata:
         """Apply only the Plex settings keys present in ``updates``."""
         metadata = self._ensure_metadata(db)
@@ -354,12 +369,7 @@ class PlexInstanceConfigMixin:
             new_url = self._validate_plex_url(updates["plex_url"])
             old_origin = self._plex_url_origin(metadata.plex_url)
             new_origin = self._plex_url_origin(new_url)
-            if old_origin is not None and new_origin is not None and old_origin != new_origin:
-                if self.is_plex_token_env_configured():
-                    msg = "Cannot change Plex URL origin while PLEX_TOKEN is configured via environment"
-                    raise PlexSettingsOriginChangeError(msg)
-                if "plex_token" not in updates and metadata.plex_token_encrypted:
-                    metadata.plex_token = None
+            self._enforce_plex_url_origin_change(metadata, updates, old_origin, new_origin)
             metadata.plex_url = new_url
         if "plex_token" in updates and not self.is_plex_token_env_configured():
             token = updates["plex_token"]
