@@ -14,6 +14,7 @@ from app.models import ColdStorageLocation, FileInventory, FileRecord, Monitored
 from app.services.cold_storage_backends import get_backend
 from app.services.file_workflow_service import FileWorkflowService
 from app.services.instance_config_service import instance_config_service
+from app.services.inventory_playback import touch_last_played_for_paths
 from app.services.playback_thaw_queue import playback_thaw_queue
 from app.services.playback_webhook_parser import ParsedPlaybackEvent
 from app.utils.cold_path_mapping import relative_path_under_root, resolve_hot_path_for_cold_file
@@ -57,7 +58,10 @@ class PlaybackWebhookService:
                 dropped=[],
             )
 
-        cold_paths, skipped = self._resolve_cold_paths(db, event)
+        cold_paths, skipped, playback_paths = self._resolve_cold_paths(db, event)
+        if playback_paths:
+            touch_last_played_for_paths(db, playback_paths)
+
         if not cold_paths:
             return PlaybackWebhookResult(
                 accepted=True,
@@ -155,35 +159,62 @@ class PlaybackWebhookService:
 
     def _resolve_cold_paths(
         self, db: Session, event: ParsedPlaybackEvent
-    ) -> tuple[list[Path], list[str]]:
+    ) -> tuple[list[Path], list[str], list[str]]:
         skipped: list[str] = []
+        playback_paths: list[str] = []
         if event.file_path:
             try:
                 translated = translate_incoming_playback_path(event.file_path, db)
             except ValueError:
                 skipped.append("invalid_path")
-                return [], skipped
-            cold_candidate = Path(translated)
+                return [], skipped, playback_paths
+            path_candidate = Path(translated)
+            if self._is_file_on_hot_storage(db, path_candidate) and self._hot_already_has_file(
+                path_candidate
+            ):
+                playback_paths.append(str(path_candidate))
+                skipped.append(f"already_hot:{path_candidate}")
+                return [], skipped, playback_paths
+
+            cold_candidate = path_candidate
             binding = self._binding_for_cold_path(db, cold_candidate)
             if binding is None:
                 skipped.append(translated)
-                return [], skipped
-            monitored_path, location, hot_path = binding
-            if self._hot_already_has_file(hot_path):
-                skipped.append(f"already_hot:{hot_path}")
-                return [], skipped
-            return [cold_candidate.resolve()], skipped
+                return [], skipped, playback_paths
+            monitored_path, _location, hot_path = binding
+            playback_paths.extend({translated, str(hot_path), str(cold_candidate.resolve())})
+            return [cold_candidate.resolve()], skipped, playback_paths
 
         metadata_matches = self._resolve_from_metadata(db, event)
         if not metadata_matches:
             skipped.append("metadata_unmatched")
-        return metadata_matches, skipped
+        for cold in metadata_matches:
+            binding = self._binding_for_cold_path(db, cold)
+            if binding:
+                _mp, _loc, hot_path = binding
+                playback_paths.extend({str(cold), str(hot_path)})
+        return metadata_matches, skipped, playback_paths
 
     def _hot_already_has_file(self, hot_path: Path) -> bool:
         try:
             return is_regular_file_nofollow(hot_path)
         except OSError:
             return False
+
+    def _is_file_on_hot_storage(self, db: Session, file_path: Path) -> bool:
+        try:
+            resolved = file_path.resolve()
+        except OSError:
+            return False
+        for monitored_path in db.query(MonitoredPath).filter(MonitoredPath.enabled.is_(True)):
+            hot_root = Path(monitored_path.source_path)
+            try:
+                hot_root.resolve()
+            except OSError:
+                continue
+            if relative_path_under_root(resolved, hot_root.resolve()) is not None:
+                return True
+        return False
 
     def _resolve_from_metadata(self, db: Session, event: ParsedPlaybackEvent) -> list[Path]:
         if event.media_type == "episode" or (

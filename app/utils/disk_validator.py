@@ -6,17 +6,28 @@ class DiskSpaceValidator:
     """Utility class for validating disk space before transfers."""
 
     @staticmethod
-    def _validate(file_size: int, destination_path: Path) -> None:
+    def required_bytes(file_size: int) -> int:
+        buffer = max(int(file_size * 0.1), 1024 * 1024)
+        return int(file_size) + buffer
+
+    @staticmethod
+    def _validate(
+        file_size: int,
+        destination_path: Path,
+        *,
+        extra_reserved_bytes: int = 0,
+        safety_reserve_bytes: int = 0,
+    ) -> None:
         if not destination_path.exists():
             msg = f"Destination directory does not exist: {destination_path}"
             raise ValueError(msg)
 
         _total, _used, free = shutil.disk_usage(destination_path)
 
-        buffer = max(file_size * 0.1, 1024 * 1024)
-        required_space = file_size + buffer
+        required_space = DiskSpaceValidator.required_bytes(file_size)
+        available = free - max(0, safety_reserve_bytes) - max(0, extra_reserved_bytes)
 
-        if free < required_space:
+        if available < required_space:
             free_mb = free / 1024 / 1024
             required_mb = required_space / 1024 / 1024
             msg = (
@@ -46,7 +57,13 @@ class DiskSpaceValidator:
         DiskSpaceValidator._validate(file_size, destination_path)
 
     @staticmethod
-    def validate_disk_space_direct(file_size: int, destination_path: Path) -> None:
+    def validate_disk_space_direct(
+        file_size: int,
+        destination_path: Path,
+        *,
+        extra_reserved_bytes: int = 0,
+        safety_reserve_bytes: int = 0,
+    ) -> None:
         """
         Validate disk space when only file size is known.
 
@@ -57,7 +74,12 @@ class DiskSpaceValidator:
         Raises:
             ValueError: If insufficient disk space or destination doesn't exist
         """
-        DiskSpaceValidator._validate(file_size, destination_path)
+        DiskSpaceValidator._validate(
+            file_size,
+            destination_path,
+            extra_reserved_bytes=extra_reserved_bytes,
+            safety_reserve_bytes=safety_reserve_bytes,
+        )
 
 
 disk_space_validator = DiskSpaceValidator()

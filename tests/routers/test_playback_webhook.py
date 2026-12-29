@@ -196,6 +196,42 @@ def test_path_outside_cold_storage_skipped(client: TestClient, webhook_token, pl
     assert response.json()["skipped"]
 
 
+@pytest.mark.unit
+def test_playback_updates_last_played_when_already_hot(
+    client: TestClient, webhook_token, plex_paths, db_session
+):
+    hot_dir, cold_dir, monitored = plex_paths
+    hot_file = hot_dir / "movie.mkv"
+    hot_file.write_bytes(b"already-here")
+
+    now = datetime.now(UTC)
+    inv = FileInventory(
+        path_id=monitored.id,
+        file_path=str(hot_file),
+        storage_type=StorageType.HOT,
+        status=FileStatus.ACTIVE,
+        file_size=hot_file.stat().st_size,
+        file_mtime=now,
+        last_seen=now,
+        last_played_at=None,
+    )
+    db_session.add(inv)
+    db_session.commit()
+    inv_id = inv.id
+
+    response = client.post(
+        f"/api/v1/webhooks/playback?token={webhook_token}",
+        json=_tautulli_body(str(hot_file)),
+    )
+    assert response.status_code in (200, 202)
+    updated = db_session.query(FileInventory).filter(FileInventory.id == inv_id).one()
+    assert updated.last_played_at is not None
+    played_at = updated.last_played_at
+    if played_at.tzinfo is None:
+        played_at = played_at.replace(tzinfo=UTC)
+    assert (datetime.now(UTC) - played_at).total_seconds() < 30
+
+
 @pytest.mark.integration
 def test_playback_thaw_moves_cold_file_to_hot(
     client: TestClient, webhook_token, plex_paths, db_session
@@ -247,6 +283,13 @@ def test_playback_thaw_moves_cold_file_to_hot(
         assert response.status_code == 202
         assert hot_target.is_file()
         assert not cold_file.exists()
+        refreshed = (
+            db_session.query(FileInventory)
+            .filter(FileInventory.file_path == str(hot_target))
+            .first()
+        )
+        assert refreshed is not None
+        assert refreshed.last_played_at is not None
     finally:
         db_session.close = original_close
 

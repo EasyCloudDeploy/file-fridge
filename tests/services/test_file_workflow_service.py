@@ -1,7 +1,7 @@
 import os
 import time
 from concurrent.futures import Future
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -69,8 +69,8 @@ def file_inventory(db_session, monitored_path):
             storage_type=storage_type,
             status=status,
             file_size=1024,
-            file_mtime=datetime.now(timezone.utc),
-            last_seen=datetime.now(timezone.utc),
+            file_mtime=datetime.now(UTC),
+            last_seen=datetime.now(UTC),
         )
         db_session.add(inventory)
         db_session.commit()
@@ -262,7 +262,7 @@ def test_scan_path(
     ]
 
     # Mock CriteriaMatcher to control which files match
-    def match_file_side_effect(file_path, criteria, actual_file_path):
+    def match_file_side_effect(file_path, criteria, actual_file_path, **kwargs):
         if file_path == file_to_freeze:
             return False, []  # Not active -> move to cold
         if file_path == file_to_keep:
@@ -1111,9 +1111,9 @@ def test_collect_cold_thaw_preexisting_without_file_record(monitored_path, db_se
         storage_type=StorageType.COLD,
         status=FileStatus.ACTIVE,
         file_size=100,
-        file_mtime=datetime.now(timezone.utc),
+        file_mtime=datetime.now(UTC),
         cold_storage_location_id=monitored_path.storage_locations[0].id,
-        last_seen=datetime.now(timezone.utc),
+        last_seen=datetime.now(UTC),
     )
     db_session.add(inventory)
     db_session.commit()
@@ -1149,9 +1149,9 @@ def test_collect_cold_thaw_skips_when_hot_file_exists(monitored_path, db_session
             storage_type=StorageType.COLD,
             status=FileStatus.ACTIVE,
             file_size=4,
-            file_mtime=datetime.now(timezone.utc),
+            file_mtime=datetime.now(UTC),
             cold_storage_location_id=monitored_path.storage_locations[0].id,
-            last_seen=datetime.now(timezone.utc),
+            last_seen=datetime.now(UTC),
         )
     )
     db_session.commit()
@@ -1368,7 +1368,7 @@ def test_sync_remote_cold_inventory_success(monitored_path, db_session, monkeypa
         file_path="gdrive://test-folder/file-123",
         storage_type=StorageType.COLD,
         file_size=5000,
-        file_mtime=datetime.now(timezone.utc),
+        file_mtime=datetime.now(UTC),
         status=FileStatus.ACTIVE,
         cold_storage_location_id=None,
         is_encrypted=False,
@@ -1395,7 +1395,7 @@ def test_sync_remote_cold_inventory_success(monitored_path, db_session, monkeypa
     )
 
     service = FileWorkflowService()
-    scan_time = datetime.now(timezone.utc)
+    scan_time = datetime.now(UTC)
 
     # Run remote sync
     synced_count = service._sync_remote_cold_inventory(monitored_path, db_session, scan_time)
@@ -1480,7 +1480,7 @@ def test_sync_remote_cold_inventory_self_healing(monitored_path, db_session, mon
         file_path="gdrive://test-folder/old-file-id",
         storage_type=StorageType.COLD,
         file_size=1000,
-        file_mtime=datetime.now(timezone.utc),
+        file_mtime=datetime.now(UTC),
         status=FileStatus.ACTIVE,
         cold_storage_location_id=location.id,
         is_encrypted=True,
@@ -1533,7 +1533,7 @@ def test_sync_remote_cold_inventory_self_healing(monitored_path, db_session, mon
     )
 
     service = FileWorkflowService()
-    scan_time = datetime.now(timezone.utc)
+    scan_time = datetime.now(UTC)
 
     # Run remote sync
     synced_count = service._sync_remote_cold_inventory(monitored_path, db_session, scan_time)
@@ -1575,7 +1575,7 @@ def test_sync_local_cold_inventory_self_healing(monitored_path, db_session) -> N
         file_path=old_cold_path,
         storage_type=StorageType.COLD,
         file_size=1200,
-        file_mtime=datetime.now(timezone.utc),
+        file_mtime=datetime.now(UTC),
         status=FileStatus.ACTIVE,
         cold_storage_location_id=monitored_path.storage_locations[0].id,
         is_encrypted=True,
@@ -1602,9 +1602,9 @@ def test_sync_local_cold_inventory_self_healing(monitored_path, db_session) -> N
         {
             "path": new_cold_path,
             "size": 1200,
-            "mtime": datetime.now(timezone.utc),
-            "atime": datetime.now(timezone.utc),
-            "ctime": datetime.now(timezone.utc),
+            "mtime": datetime.now(UTC),
+            "atime": datetime.now(UTC),
+            "ctime": datetime.now(UTC),
             "location_id": monitored_path.storage_locations[0].id,
         }
     ]
