@@ -1,0 +1,99 @@
+"""Minimal Plex Media Server HTTP client (JSON API)."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+_MAX_JSON_BYTES = 8 * 1024 * 1024
+
+
+class PlexClientError(Exception):
+    """Non-sensitive Plex API error."""
+
+
+class PlexClient:
+    def __init__(self, base_url: str, token: str, *, timeout: httpx.Timeout | None = None) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._token = token
+        self._timeout = timeout or _DEFAULT_TIMEOUT
+        self._headers = {
+            "Accept": "application/json",
+            "X-Plex-Token": token,
+        }
+
+    def _get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
+        url = f"{self._base_url}{path}"
+        try:
+            with httpx.Client(timeout=self._timeout) as client:
+                response = client.get(
+                    url,
+                    headers=self._headers,
+                    params=params,
+                )
+                response.raise_for_status()
+                if len(response.content) > _MAX_JSON_BYTES:
+                    raise PlexClientError("Plex response exceeded size limit")
+                return response.json()
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "Plex HTTP error for %s: status %s",
+                path,
+                exc.response.status_code,
+            )
+            raise PlexClientError("Plex server returned an error") from exc
+        except httpx.RequestError as exc:
+            logger.warning("Plex request failed for %s: %s", path, type(exc).__name__)
+            raise PlexClientError("Could not reach Plex server") from exc
+        except ValueError as exc:
+            raise PlexClientError("Invalid Plex response") from exc
+
+    def test_connection(self) -> dict[str, str | None]:
+        """Return non-sensitive server identity."""
+        data = self._get("/identity")
+        if isinstance(data, dict):
+            media_container = data.get("MediaContainer") or data
+            if isinstance(media_container, dict):
+                return {
+                    "machine_identifier": media_container.get("machineIdentifier"),
+                    "version": media_container.get("version"),
+                    "platform": media_container.get("platform"),
+                }
+        return {"machine_identifier": None, "version": None, "platform": None}
+
+    def library_sections(self) -> list[dict[str, Any]]:
+        data = self._get("/library/sections")
+        container = data.get("MediaContainer", data) if isinstance(data, dict) else {}
+        directories = container.get("Directory", [])
+        if isinstance(directories, dict):
+            directories = [directories]
+        return [d for d in directories if isinstance(d, dict)]
+
+    def section_all(self, section_id: str | int) -> list[dict[str, Any]]:
+        data = self._get(f"/library/sections/{section_id}/all")
+        container = data.get("MediaContainer", data) if isinstance(data, dict) else {}
+        metadata = container.get("Metadata", [])
+        if isinstance(metadata, dict):
+            metadata = [metadata]
+        return [m for m in metadata if isinstance(m, dict)]
+
+    def on_deck(self) -> list[dict[str, Any]]:
+        data = self._get("/library/onDeck")
+        container = data.get("MediaContainer", data) if isinstance(data, dict) else {}
+        metadata = container.get("Metadata", [])
+        if isinstance(metadata, dict):
+            metadata = [metadata]
+        return [m for m in metadata if isinstance(m, dict)]
+
+    def status_sessions(self) -> list[dict[str, Any]]:
+        data = self._get("/status/sessions")
+        container = data.get("MediaContainer", data) if isinstance(data, dict) else {}
+        metadata = container.get("Metadata", [])
+        if isinstance(metadata, dict):
+            metadata = [metadata]
+        return [m for m in metadata if isinstance(m, dict)]

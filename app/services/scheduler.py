@@ -84,6 +84,7 @@ class SchedulerService:
                 self._add_storage_permissions_job()
                 self._add_fftmp_cleanup_job()
                 self._add_p2p_manifest_sync_job()
+                self.refresh_plex_sync_job()
             except Exception:
                 logger.exception("Error starting scheduler")
                 # Try to clean up
@@ -197,6 +198,32 @@ class SchedulerService:
             replace_existing=True,
             misfire_grace_time=None,
         )
+
+    def refresh_plex_sync_job(self) -> None:
+        job_id = "plex_metadata_sync"
+        if not self.scheduler.running:
+            return
+        if self.scheduler.get_job(job_id):
+            self.scheduler.remove_job(job_id)
+        db = SchedulerSessionLocal()
+        try:
+            from app.services.instance_config_service import instance_config_service
+            from app.services.plex_sync_service import plex_sync_service
+
+            if not plex_sync_service.is_configured(db):
+                return
+            minutes = instance_config_service.get_plex_sync_interval_minutes(db)
+            self.scheduler.add_job(
+                plex_sync_job_func,
+                "interval",
+                minutes=minutes,
+                id=job_id,
+                replace_existing=True,
+            )
+        except Exception:
+            logger.exception("Error refreshing Plex sync job")
+        finally:
+            db.close()
 
     def _scan_path_job(self, path_id: int):
         """Job function to scan a path (kept for backward compatibility, but use scan_path_job_func instead)."""
@@ -391,6 +418,19 @@ def check_disk_space_and_notify(path: MonitoredPath, db: Session):
             )
         except Exception:
             logger.exception(f"Error checking disk space for {location.name}")
+
+
+def plex_sync_job_func():
+    db = SchedulerSessionLocal()
+    try:
+        from app.services.plex_sync_service import plex_sync_service
+
+        if plex_sync_service.is_configured(db):
+            plex_sync_service.sync_metadata(db)
+    except Exception:
+        logger.exception("Error in Plex metadata sync job")
+    finally:
+        db.close()
 
 
 def sync_p2p_manifests_job_func():

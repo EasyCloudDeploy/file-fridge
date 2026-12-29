@@ -86,6 +86,21 @@ def parse_episode_from_filename(name: str) -> EpisodeIdentity | None:
     return None
 
 
+def episode_filename_matches_identity(
+    name: str,
+    season: int,
+    episode: int,
+    *,
+    variants: set[str] | None = None,
+) -> bool:
+    parsed = parse_episode_from_filename(name)
+    if parsed is not None:
+        return parsed.season == season and parsed.episode == episode
+    if variants and name in variants:
+        return True
+    return re.search(rf"(?i)s{season:02d}e{episode:02d}", name) is not None
+
+
 def episode_filename_variants(season: int, episode: int, extension: str) -> set[str]:
     ext = extension if extension.startswith(".") else f".{extension}"
     pairs = [

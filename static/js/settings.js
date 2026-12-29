@@ -276,6 +276,79 @@ function initPlaybackWebhookSettings() {
     }
 }
 
+async function loadPlexConfig() {
+    const response = await authenticatedFetch('/api/v1/settings/plex');
+    if (!response.ok) return;
+    const config = await response.json();
+    const badge = document.getElementById('plex-status-badge');
+    if (badge) {
+        badge.className = 'badge ' + (config.plex_enabled ? 'bg-success' : 'bg-secondary');
+        badge.textContent = config.plex_enabled ? 'Enabled' : 'Disabled';
+    }
+    document.getElementById('plex-enabled').checked = !!config.plex_enabled;
+    document.getElementById('plex-url').value = config.plex_url || '';
+    document.getElementById('plex-sync-interval').value = config.plex_sync_interval_minutes ?? 60;
+    document.getElementById('plex-incoming-prefix').value = config.incoming_path_prefix || '';
+    document.getElementById('plex-local-prefix').value = config.local_path_prefix || '';
+    document.getElementById('plex-keep-hot-collections').value = config.plex_keep_hot_collections || '';
+    document.getElementById('plex-keep-hot-labels').value = config.plex_keep_hot_labels || '';
+    document.getElementById('plex-protect-on-deck').checked = !!config.plex_protect_on_deck;
+    document.getElementById('plex-protect-active-sessions').checked = !!config.plex_protect_active_sessions;
+    const tokenInput = document.getElementById('plex-token');
+    if (tokenInput) tokenInput.value = '';
+}
+
+function initPlexIntegrationSettings() {
+    document.getElementById('plex-settings-form')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const payload = {
+            plex_enabled: document.getElementById('plex-enabled').checked,
+            plex_url: document.getElementById('plex-url').value,
+            plex_sync_interval_minutes: Number(document.getElementById('plex-sync-interval').value) || 60,
+            incoming_path_prefix: document.getElementById('plex-incoming-prefix').value,
+            local_path_prefix: document.getElementById('plex-local-prefix').value,
+            plex_keep_hot_collections: document.getElementById('plex-keep-hot-collections').value,
+            plex_keep_hot_labels: document.getElementById('plex-keep-hot-labels').value,
+            plex_protect_on_deck: document.getElementById('plex-protect-on-deck').checked,
+            plex_protect_active_sessions: document.getElementById('plex-protect-active-sessions').checked,
+        };
+        const tok = document.getElementById('plex-token').value.trim();
+        if (tok) payload.plex_token = tok;
+        const response = await authenticatedFetch('/api/v1/settings/plex', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (response.ok) {
+            showToast('Plex settings saved', 'success');
+            await loadPlexConfig();
+        } else {
+            const err = await response.json();
+            showToast(err.detail || 'Save failed', 'error');
+        }
+    });
+    document.getElementById('plex-clear-token-btn')?.addEventListener('click', async () => {
+        const response = await authenticatedFetch('/api/v1/settings/plex/token', { method: 'DELETE' });
+        if (response.ok) {
+            showToast('Plex token cleared', 'success');
+            await loadPlexConfig();
+        }
+    });
+    document.getElementById('plex-test-btn')?.addEventListener('click', async () => {
+        const response = await authenticatedFetch('/api/v1/settings/plex/test', { method: 'POST' });
+        const data = await response.json();
+        showToast(data.ok ? 'Plex connection OK' : (data.message || 'Connection failed'), data.ok ? 'success' : 'error');
+    });
+    document.getElementById('plex-sync-now-btn')?.addEventListener('click', async () => {
+        const response = await authenticatedFetch('/api/v1/settings/plex/sync', { method: 'POST' });
+        if (response.ok) showToast('Plex sync started', 'success');
+        else {
+            const err = await response.json();
+            showToast(err.detail || 'Sync failed', 'error');
+        }
+    });
+}
+
 function initSettingsPage() {
     if (settingsPageInitialized) {
         return;
@@ -319,6 +392,9 @@ function initSettingsPage() {
 
             if (sectionId === 'playback-webhooks') {
                 void loadPlaybackWebhookConfig();
+            }
+            if (sectionId === 'plex-integration') {
+                void loadPlexConfig();
             }
 
             // Update URL hash without jumping
@@ -698,6 +774,9 @@ function initSettingsPage() {
             if (globalThis.location.hash === '#playback-webhooks') {
                 void loadPlaybackWebhookConfig();
             }
+            if (globalThis.location.hash === '#plex-integration') {
+                void loadPlexConfig();
+            }
         }
     }
 
@@ -708,6 +787,9 @@ function initSettingsPage() {
         link.addEventListener('click', function () {
             if (this.dataset.section === 'playback-webhooks') {
                 void loadPlaybackWebhookConfig();
+            }
+            if (this.dataset.section === 'plex-integration') {
+                void loadPlexConfig();
             }
             if (this.dataset.section === 'users') {
                 loadUsers();
@@ -986,6 +1068,7 @@ function initSettingsPage() {
     }
 
     initPlaybackWebhookSettings();
+    initPlexIntegrationSettings();
 
     const smtpConfigForm = document.getElementById('smtp-config-form');
     if (smtpConfigForm) {

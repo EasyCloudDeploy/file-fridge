@@ -24,6 +24,9 @@
             <a href="#playback-webhooks" class="list-group-item list-group-item-action notifiers-only d-none" data-section="playback-webhooks">
                 <i class="bi bi-play-circle me-2"></i>Playback Webhooks
             </a>
+            <a href="#plex-integration" class="list-group-item list-group-item-action notifiers-only d-none" data-section="plex-integration">
+                <i class="bi bi-collection-play me-2"></i>Plex Integration
+            </a>
         </div>
     </div>
 
@@ -465,6 +468,79 @@
                         <i class="bi bi-exclamation-triangle me-2"></i>
                         <span id="playback-webhook-error-text"></span>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="plex-integration-section" class="settings-section d-none">
+            <div class="card mb-4">
+                <div class="card-header">
+                    <h5 class="mb-0"><i class="bi bi-collection-play me-2"></i>Plex Media Server (Optional)</h5>
+                </div>
+                <div class="card-body">
+                    <p class="text-muted small">Disabled by default. When off, File Fridge makes no Plex API calls.</p>
+                    <div class="mb-3"><span class="badge bg-secondary" id="plex-status-badge">Loading...</span></div>
+                    <form id="plex-settings-form">
+                        <div class="form-check form-switch mb-3">
+                            <input class="form-check-input" type="checkbox" id="plex-enabled">
+                            <label class="form-check-label" for="plex-enabled">Enable Plex integration</label>
+                        </div>
+                        <div class="mb-3">
+                            <label for="plex-url" class="form-label">Plex Server URL</label>
+                            <input type="url" class="form-control" id="plex-url" placeholder="http://127.0.0.1:32400">
+                            <div class="form-text" id="plex-url-hint"></div>
+                        </div>
+                        <div class="mb-3">
+                            <label for="plex-token" class="form-label">Plex API Token</label>
+                            <input type="password" class="form-control" id="plex-token" autocomplete="new-password"
+                                placeholder="Leave blank to keep existing token">
+                        </div>
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <button type="button" class="btn btn-outline-secondary" id="plex-clear-token-btn">Clear Stored Token</button>
+                            <button type="button" class="btn btn-outline-primary" id="plex-test-btn">Test Connection</button>
+                            <button type="button" class="btn btn-outline-info" id="plex-sync-now-btn">Sync Now</button>
+                        </div>
+                        <div class="mb-3">
+                            <label for="plex-sync-interval" class="form-label">Sync Interval (minutes)</label>
+                            <input type="number" class="form-control" id="plex-sync-interval" min="5" max="1440" value="60">
+                            <div class="form-text" id="plex-sync-interval-hint"></div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label for="plex-incoming-prefix" class="form-label">Incoming Path Prefix</label>
+                                <input type="text" class="form-control" id="plex-incoming-prefix">
+                                <div class="form-text" id="plex-incoming-prefix-hint"></div>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label for="plex-local-prefix" class="form-label">Local Path Prefix</label>
+                                <input type="text" class="form-control" id="plex-local-prefix">
+                                <div class="form-text" id="plex-local-prefix-hint"></div>
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label for="plex-keep-hot-collections" class="form-label">Keep-Hot Collections</label>
+                                <input type="text" class="form-control" id="plex-keep-hot-collections">
+                                <div class="form-text" id="plex-keep-hot-collections-hint"></div>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label for="plex-keep-hot-labels" class="form-label">Keep-Hot Labels</label>
+                                <input type="text" class="form-control" id="plex-keep-hot-labels">
+                                <div class="form-text" id="plex-keep-hot-labels-hint"></div>
+                            </div>
+                        </div>
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="checkbox" id="plex-protect-on-deck" checked>
+                            <label class="form-check-label" for="plex-protect-on-deck">Protect On Deck / in-progress</label>
+                        </div>
+                        <div class="form-check mb-3">
+                            <input class="form-check-input" type="checkbox" id="plex-protect-active-sessions" checked>
+                            <label class="form-check-label" for="plex-protect-active-sessions">Guard active streams during scans</label>
+                        </div>
+                        <button type="submit" class="btn btn-primary" id="save-plex-btn">Save Plex Settings</button>
+                    </form>
+                    <div id="plex-success-message" class="alert alert-success mt-3 d-none"><span id="plex-success-text"></span></div>
+                    <div id="plex-error-message" class="alert alert-danger mt-3 d-none"><span id="plex-error-text"></span></div>
                 </div>
             </div>
         </div>

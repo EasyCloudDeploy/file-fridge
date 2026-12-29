@@ -181,6 +181,7 @@ class CriterionType(str, enum.Enum):
     MTIME = "mtime"  # Modification time
     ATIME = "atime"  # Access time
     LAST_PLAYED = "last_played"  # Playback time from Plex/Tautulli webhooks
+    PLEX_ADDED = "plex_added"  # Plex library addedAt metadata (requires Plex sync)
     CTIME = "ctime"  # Change time
     SIZE = "size"
     NAME = "name"
@@ -446,6 +447,10 @@ class FileInventory(Base):
     file_atime = Column(DateTime(timezone=True), nullable=True, index=True)  # Indexed for sorting
     file_ctime = Column(DateTime(timezone=True), nullable=True)  # File change/creation time
     last_played_at = Column(DateTime(timezone=True), nullable=True)
+    plex_added_at = Column(DateTime(timezone=True), nullable=True)
+    plex_view_count = Column(Integer, nullable=True)
+    plex_keep_hot = Column(Boolean, nullable=False, default=False, server_default=sa.text("'0'"))
+    plex_on_deck = Column(Boolean, nullable=False, default=False, server_default=sa.text("'0'"))
     checksum = Column(
         String, nullable=True, index=True
     )  # SHA256 hash for deduplication and verification
@@ -780,6 +785,17 @@ class InstanceMetadata(Base):
     playback_webhook_local_path_prefix = Column(String, nullable=True)
     playback_webhook_pre_thaw_next_episodes = Column(Integer, nullable=True)
 
+    plex_enabled = Column(Boolean, nullable=False, default=False, server_default=sa.text("'0'"))
+    plex_url = Column(String, nullable=True)
+    plex_token_encrypted = Column("plex_token", String, nullable=True)
+    plex_sync_interval_minutes = Column(Integer, nullable=True)
+    plex_incoming_path_prefix = Column(String, nullable=True)
+    plex_local_path_prefix = Column(String, nullable=True)
+    plex_keep_hot_collections = Column(String, nullable=True)
+    plex_keep_hot_labels = Column(String, nullable=True)
+    plex_protect_on_deck = Column(Boolean, nullable=True)
+    plex_protect_active_sessions = Column(Boolean, nullable=True)
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     @property
@@ -801,6 +817,24 @@ class InstanceMetadata(Base):
             self.playback_webhook_token_encrypted = encryption_manager.encrypt(value)
         else:
             self.playback_webhook_token_encrypted = None
+
+    @property
+    def plex_token(self) -> str | None:
+        if not self.plex_token_encrypted:
+            return None
+        decrypted = encryption_manager.decrypt_strict(self.plex_token_encrypted)
+        if decrypted is None:
+            logger.warning(
+                "Plex token could not be decrypted; ignoring stored database value"
+            )
+        return decrypted
+
+    @plex_token.setter
+    def plex_token(self, value: str | None):
+        if value:
+            self.plex_token_encrypted = encryption_manager.encrypt(value)
+        else:
+            self.plex_token_encrypted = None
 
     @property
     def smtp_password(self) -> str | None:

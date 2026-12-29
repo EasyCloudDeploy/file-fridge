@@ -19,6 +19,7 @@ from app.services.playback_thaw_queue import playback_thaw_queue
 from app.services.playback_webhook_parser import ParsedPlaybackEvent
 from app.utils.cold_path_mapping import relative_path_under_root, resolve_hot_path_for_cold_file
 from app.utils.playback_paths import (
+    episode_filename_matches_identity,
     episode_filename_variants,
     find_next_cold_episode_paths,
     parse_episode_from_filename,
@@ -278,10 +279,9 @@ class PlaybackWebhookService:
         show_needle = self._normalize_match_string(event.show_title) if event.show_title else None
 
         def matches(name: str) -> bool:
-            episode_hit = name in variants or parse_episode_from_filename(name) is not None
-            if not episode_hit:
-                episode_hit = re.search(rf"(?i)s{season:02d}e{episode:02d}", name) is not None
-            if not episode_hit:
+            if not episode_filename_matches_identity(
+                name, season, episode, variants=variants
+            ):
                 return False
             if show_needle and show_needle not in self._normalize_match_string(name):
                 return False
