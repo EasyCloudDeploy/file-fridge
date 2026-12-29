@@ -8,9 +8,18 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.schemas import PlaybackWebhookSettingsUpdate, SMTPSettingsUpdate
+from app.schemas import (
+    PlaybackWebhookSettingsUpdate,
+    PlexSettingsUpdate,
+    PlexSyncNowResponse,
+    PlexTestConnectionResponse,
+    SMTPSettingsUpdate,
+)
 from app.security import PermissionChecker
 from app.services.instance_config_service import instance_config_service
+from app.services.plex_instance_config import PlexSettingsOriginChangeError
+from app.services.plex_sync_service import plex_sync_service
+from app.services.scheduler import scheduler_service
 
 logger = logging.getLogger(__name__)
 
@@ -142,3 +151,100 @@ def clear_playback_webhook_token(
 
     instance_config_service.clear_playback_webhook_token(db)
     return {"message": "Playback webhook token cleared successfully"}
+
+
+_NO_STORE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+
+@router.get("/plex")
+def get_plex_settings(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
+):
+    return JSONResponse(
+        content=instance_config_service.get_plex_settings_info(db),
+        headers=_NO_STORE_HEADERS,
+    )
+
+
+@router.put("/plex")
+def update_plex_settings(
+    body: PlexSettingsUpdate,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
+):
+    updates = body.model_dump(exclude_unset=True)
+    try:
+        if "incoming_path_prefix" in updates:
+            updates["incoming_path_prefix"] = instance_config_service._normalize_optional_prefix(
+                updates["incoming_path_prefix"]
+            )
+        if "local_path_prefix" in updates:
+            updates["local_path_prefix"] = instance_config_service._normalize_optional_prefix(
+                updates["local_path_prefix"]
+            )
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Path prefix contains invalid null byte",
+        ) from None
+
+    if "plex_token" in updates and updates["plex_token"] == "":
+        updates["plex_token"] = None
+    try:
+        instance_config_service.set_plex_settings(db, updates)
+    except PlexSettingsOriginChangeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    scheduler_service.refresh_plex_sync_job()
+    return {"message": "Plex settings updated successfully"}
+
+
+@router.delete("/plex/token")
+def clear_plex_token(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
+):
+    if instance_config_service.is_plex_token_env_configured():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Plex token is configured via PLEX_TOKEN and cannot be cleared via the API",
+        )
+    instance_config_service.clear_plex_token(db)
+    scheduler_service.refresh_plex_sync_job()
+    return {"message": "Plex token cleared successfully"}
+
+
+@router.post("/plex/test")
+def test_plex_connection(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
+) -> PlexTestConnectionResponse:
+    return PlexTestConnectionResponse(**plex_sync_service.test_connection(db))
+
+
+@router.post("/plex/sync")
+def sync_plex_now(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
+) -> PlexSyncNowResponse:
+    if not plex_sync_service.is_configured(db):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Plex integration is disabled or not fully configured",
+        )
+    result = plex_sync_service.sync_metadata(db)
+    if result.skipped:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Plex sync is already in progress",
+        )
+    return PlexSyncNowResponse(
+        matched_files_updated=result.matched_files_updated,
+        protected_keep_hot=result.protected_keep_hot,
+        protected_on_deck=result.protected_on_deck,
+        sections_scanned=result.sections_scanned,
+        errors=result.errors,
+    )

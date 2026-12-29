@@ -168,9 +168,21 @@ class Settings(BaseSettings):
     # Maximum request body size for webhook payloads (bytes)
     playback_webhook_max_body_bytes: int = 262_144
 
-    # Minimum free bytes to keep on hot storage when thawning files during scans (default 1 GiB)
+    # Minimum free bytes to keep on hot storage when thawing files during scans (default 1 GiB)
     # Override via HOT_THAW_DISK_SAFETY_RESERVE_BYTES
     hot_thaw_disk_safety_reserve_bytes: int = 1024 * 1024 * 1024
+
+    # Optional Plex Media Server API sync (disabled by default)
+    plex_enabled: bool = False
+    plex_url: str | None = None
+    plex_token: str | None = None
+    plex_sync_interval_minutes: int = 60
+    plex_incoming_path_prefix: str | None = None
+    plex_local_path_prefix: str | None = None
+    plex_keep_hot_collections: str | None = None
+    plex_keep_hot_labels: str | None = None
+    plex_protect_on_deck: bool = True
+    plex_protect_active_sessions: bool = True
 
     @model_validator(mode="after")
     def read_version_file(self):

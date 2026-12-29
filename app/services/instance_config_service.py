@@ -8,12 +8,13 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import InstanceMetadata
+from app.services.plex_instance_config import PlexInstanceConfigMixin
 from app.utils.env_vars import env_var_is_set, env_var_raw_value, settings_field_explicitly_set
 
 logger = logging.getLogger(__name__)
 
 
-class InstanceConfigService:
+class InstanceConfigService(PlexInstanceConfigMixin):
     """Manages instance configuration with environment variable priority and database fallback."""
 
     def get_instance_url(self, db: Session) -> str | None:
@@ -490,6 +491,7 @@ class InstanceConfigService:
                 "is_env_configured": bool(settings.smtp_host),
             },
             "playback_webhook": self.get_playback_webhook_settings_info(db),
+            "plex": self.get_plex_settings_info(db),
         }
 
 

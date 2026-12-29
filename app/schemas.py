@@ -296,6 +296,10 @@ class FileInventoryBase(BaseModel):
     file_atime: datetime | None = None
     file_ctime: datetime | None = None
     last_played_at: datetime | None = None
+    plex_added_at: datetime | None = None
+    plex_view_count: int | None = None
+    plex_on_deck: bool = False
+    plex_keep_hot: bool = False
     checksum: str | None = None
     file_extension: str | None = None
     mime_type: str | None = None
@@ -1213,6 +1217,37 @@ class PlaybackWebhookSettingsUpdate(BaseModel):
     incoming_path_prefix: str | None = None
     local_path_prefix: str | None = None
     pre_thaw_next_episodes: StrictInt = Field(1, ge=0, le=5)
+
+
+class PlexSettingsUpdate(BaseModel):
+    """Update optional Plex Media Server integration settings."""
+
+    plex_enabled: bool | None = None
+    plex_url: str | None = None
+    plex_token: str | None = None
+    plex_sync_interval_minutes: StrictInt | None = Field(None, ge=5, le=1440)
+    incoming_path_prefix: str | None = None
+    local_path_prefix: str | None = None
+    plex_keep_hot_collections: str | None = None
+    plex_keep_hot_labels: str | None = None
+    plex_protect_on_deck: bool | None = None
+    plex_protect_active_sessions: bool | None = None
+
+
+class PlexTestConnectionResponse(BaseModel):
+    ok: bool
+    message: str | None = None
+    machine_identifier: str | None = None
+    version: str | None = None
+    platform: str | None = None
+
+
+class PlexSyncNowResponse(BaseModel):
+    matched_files_updated: int
+    protected_keep_hot: int
+    protected_on_deck: int
+    sections_scanned: int
+    errors: list[str] = Field(default_factory=list)
 
 
 # Rebuild models to resolve forward references

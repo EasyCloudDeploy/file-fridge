@@ -276,6 +276,100 @@ function initPlaybackWebhookSettings() {
     }
 }
 
+async function loadPlexConfig() {
+    const response = await authenticatedFetch('/api/v1/settings/plex');
+    if (!response.ok) return;
+    const config = await response.json();
+    const badge = document.getElementById('plex-status-badge');
+    if (badge) {
+        badge.className = 'badge ' + (config.plex_enabled ? 'bg-success' : 'bg-secondary');
+        badge.textContent = config.plex_enabled ? 'Enabled' : 'Disabled';
+    }
+    document.getElementById('plex-enabled').checked = !!config.plex_enabled;
+    document.getElementById('plex-url').value = config.plex_url || '';
+    document.getElementById('plex-sync-interval').value = config.plex_sync_interval_minutes ?? 60;
+    document.getElementById('plex-incoming-prefix').value = config.incoming_path_prefix || '';
+    document.getElementById('plex-local-prefix').value = config.local_path_prefix || '';
+    document.getElementById('plex-keep-hot-collections').value = config.plex_keep_hot_collections || '';
+    document.getElementById('plex-keep-hot-labels').value = config.plex_keep_hot_labels || '';
+    document.getElementById('plex-protect-on-deck').checked = !!config.plex_protect_on_deck;
+    document.getElementById('plex-protect-active-sessions').checked = !!config.plex_protect_active_sessions;
+    const tokenInput = document.getElementById('plex-token');
+    if (tokenInput) tokenInput.value = '';
+    const fieldLocks = [
+        ['plex-enabled', 'can_edit_plex_enabled'],
+        ['plex-url', 'can_edit_plex_url'],
+        ['plex-token', 'can_edit_token'],
+        ['plex-sync-interval', 'can_edit_plex_sync_interval_minutes'],
+        ['plex-incoming-prefix', 'can_edit_incoming_path_prefix'],
+        ['plex-local-prefix', 'can_edit_local_path_prefix'],
+        ['plex-keep-hot-collections', 'can_edit_plex_keep_hot_collections'],
+        ['plex-keep-hot-labels', 'can_edit_plex_keep_hot_labels'],
+        ['plex-protect-on-deck', 'can_edit_plex_protect_on_deck'],
+        ['plex-protect-active-sessions', 'can_edit_plex_protect_active_sessions'],
+    ];
+    for (const [elementId, flag] of fieldLocks) {
+        const el = document.getElementById(elementId);
+        if (el) el.disabled = config[flag] === false;
+    }
+    const clearTokenBtn = document.getElementById('plex-clear-token-btn');
+    if (clearTokenBtn) clearTokenBtn.disabled = config.can_edit_token === false;
+}
+
+function initPlexIntegrationSettings() {
+    document.getElementById('plex-settings-form')?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const payload = {
+            plex_enabled: document.getElementById('plex-enabled').checked,
+            plex_url: document.getElementById('plex-url').value,
+            plex_sync_interval_minutes: Number(document.getElementById('plex-sync-interval').value) || 60,
+            incoming_path_prefix: document.getElementById('plex-incoming-prefix').value,
+            local_path_prefix: document.getElementById('plex-local-prefix').value,
+            plex_keep_hot_collections: document.getElementById('plex-keep-hot-collections').value,
+            plex_keep_hot_labels: document.getElementById('plex-keep-hot-labels').value,
+            plex_protect_on_deck: document.getElementById('plex-protect-on-deck').checked,
+            plex_protect_active_sessions: document.getElementById('plex-protect-active-sessions').checked,
+        };
+        const tok = document.getElementById('plex-token').value.trim();
+        if (tok) payload.plex_token = tok;
+        const response = await authenticatedFetch('/api/v1/settings/plex', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (response.ok) {
+            showToast('Plex settings saved', 'success');
+            await loadPlexConfig();
+        } else {
+            const err = await response.json();
+            showToast(err.detail || 'Save failed', 'error');
+        }
+    });
+    document.getElementById('plex-clear-token-btn')?.addEventListener('click', async () => {
+        const response = await authenticatedFetch('/api/v1/settings/plex/token', { method: 'DELETE' });
+        if (response.ok) {
+            showToast('Plex token cleared', 'success');
+            await loadPlexConfig();
+        }
+    });
+    document.getElementById('plex-test-btn')?.addEventListener('click', async () => {
+        const response = await authenticatedFetch('/api/v1/settings/plex/test', { method: 'POST' });
+        const data = await response.json();
+        showToast(data.ok ? 'Plex connection OK' : (data.message || 'Connection failed'), data.ok ? 'success' : 'error');
+    });
+    document.getElementById('plex-sync-now-btn')?.addEventListener('click', async () => {
+        const response = await authenticatedFetch('/api/v1/settings/plex/sync', { method: 'POST' });
+        if (response.ok) {
+            const data = await response.json();
+            const summary = `Updated ${data.matched_files_updated ?? 0} file(s)`;
+            showToast(data.errors?.length ? `${summary}; see logs for errors` : summary, 'success');
+        } else {
+            const err = await response.json().catch(() => ({}));
+            showToast(err.detail || 'Sync failed', 'error');
+        }
+    });
+}
+
 function initSettingsPage() {
     if (settingsPageInitialized) {
         return;
@@ -319,6 +413,9 @@ function initSettingsPage() {
 
             if (sectionId === 'playback-webhooks') {
                 void loadPlaybackWebhookConfig();
+            }
+            if (sectionId === 'plex-integration') {
+                void loadPlexConfig();
             }
 
             // Update URL hash without jumping
@@ -698,6 +795,9 @@ function initSettingsPage() {
             if (globalThis.location.hash === '#playback-webhooks') {
                 void loadPlaybackWebhookConfig();
             }
+            if (globalThis.location.hash === '#plex-integration') {
+                void loadPlexConfig();
+            }
         }
     }
 
@@ -706,9 +806,6 @@ function initSettingsPage() {
     // Listen for tab switch to users
     navLinks.forEach(link => {
         link.addEventListener('click', function () {
-            if (this.dataset.section === 'playback-webhooks') {
-                void loadPlaybackWebhookConfig();
-            }
             if (this.dataset.section === 'users') {
                 loadUsers();
             }
@@ -986,6 +1083,7 @@ function initSettingsPage() {
     }
 
     initPlaybackWebhookSettings();
+    initPlexIntegrationSettings();
 
     const smtpConfigForm = document.getElementById('smtp-config-form');
     if (smtpConfigForm) {

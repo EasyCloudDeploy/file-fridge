@@ -27,6 +27,7 @@ class CriteriaMatcher:
         actual_file_path: Path | None = None,
         *,
         last_played_at: datetime | None = None,
+        plex_added_at: datetime | None = None,
     ) -> tuple[bool, list[int]]:
         """
         Evaluates if a file matches the criteria (is ACTIVE and should be kept in HOT storage).
@@ -61,6 +62,7 @@ class CriteriaMatcher:
                 enabled_criteria,
                 "file",
                 last_played_at=last_played_at,
+                plex_added_at=plex_added_at,
             )
         except (OSError, FileNotFoundError) as e:
             logger.debug(f"File {file_path}: Cannot stat - {e}")
@@ -74,6 +76,7 @@ class CriteriaMatcher:
         context: str = "file",
         *,
         last_played_at: datetime | None = None,
+        plex_added_at: datetime | None = None,
     ) -> tuple[bool, list[int]]:
         """
         Check if a file (or symlink) matches all criteria.
@@ -92,7 +95,11 @@ class CriteriaMatcher:
 
         for criterion in criteria:
             matches = CriteriaMatcher._match_criterion(
-                file_path, stat_info, criterion, last_played_at=last_played_at
+                file_path,
+                stat_info,
+                criterion,
+                last_played_at=last_played_at,
+                plex_added_at=plex_added_at,
             )
             if matches:
                 logger.debug(
@@ -153,6 +160,7 @@ class CriteriaMatcher:
         criterion: Criteria,
         *,
         last_played_at: datetime | None = None,
+        plex_added_at: datetime | None = None,
     ) -> bool:
         """Match a single criterion."""
         criterion_type = criterion.criterion_type
@@ -165,6 +173,8 @@ class CriteriaMatcher:
             return CriteriaMatcher._handle_atime_criterion(file_path, stat_info, operator, value)
         if criterion_type == CriterionType.LAST_PLAYED:
             return CriteriaMatcher._match_last_played(last_played_at, operator, value)
+        if criterion_type == CriterionType.PLEX_ADDED:
+            return CriteriaMatcher._match_last_played(plex_added_at, operator, value)
         if criterion_type == CriterionType.CTIME:
             return CriteriaMatcher._match_time(stat_info.st_ctime, operator, value, "ctime")
         if criterion_type == CriterionType.SIZE:

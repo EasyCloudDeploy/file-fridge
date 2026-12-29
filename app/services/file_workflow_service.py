@@ -379,10 +379,21 @@ class FileWorkflowService:
             if backend.backend_name() == "local":
                 cold_roots.append(Path(location.path))
 
-        last_played_by_path = {
-            row.file_path: row.last_played_at
-            for row in db.query(FileInventory).filter(FileInventory.path_id == path.id).all()
-        }
+        inventory_rows = db.query(FileInventory).filter(FileInventory.path_id == path.id).all()
+        last_played_by_path = {row.file_path: row.last_played_at for row in inventory_rows}
+        plex_added_by_path = {row.file_path: row.plex_added_at for row in inventory_rows}
+        inventory_by_path = {row.file_path: row for row in inventory_rows}
+
+        from app.services.instance_config_service import instance_config_service
+        from app.services.plex_sync_service import plex_sync_service
+
+        plex_integration_on = instance_config_service.get_plex_enabled(db)
+        protect_on_deck = (
+            instance_config_service.get_plex_protect_on_deck(db) if plex_integration_on else False
+        )
+        active_plex_stream_paths: set[str] = set()
+        if plex_integration_on and instance_config_service.get_plex_protect_active_sessions(db):
+            active_plex_stream_paths = plex_sync_service.fetch_active_stream_paths(db)
 
         # Scan hot storage
         file_count = 0
@@ -410,6 +421,19 @@ class FileWorkflowService:
                 )
 
             if file_path in pinned_paths:
+                continue
+
+            file_path_key = str(file_path)
+            inv_row = inventory_by_path.get(file_path_key) or inventory_by_path.get(entry.path)
+            if plex_integration_on and inv_row:
+                if inv_row.plex_keep_hot:
+                    files_skipped_hot += 1
+                    continue
+                if protect_on_deck and inv_row.plex_on_deck:
+                    files_skipped_hot += 1
+                    continue
+            if plex_integration_on and file_path_key in active_plex_stream_paths:
+                files_skipped_hot += 1
                 continue
 
             actual_file_path = None
@@ -447,8 +471,10 @@ class FileWorkflowService:
                     file_path,
                     path.criteria,
                     actual_file_path,
-                    last_played_at=last_played_by_path.get(str(file_path))
+                    last_played_at=last_played_by_path.get(file_path_key)
                     or last_played_by_path.get(entry.path),
+                    plex_added_at=plex_added_by_path.get(file_path_key)
+                    or plex_added_by_path.get(entry.path),
                 )
                 if is_active:
                     if is_symlink_to_cold and actual_file_path:
@@ -1147,7 +1173,8 @@ class FileWorkflowService:
             return result
         finally:
             if use_scan_disk_guard and remaining_reserved:
-                scan_thaw_disk_guard.release(hot_root, remaining_reserved)
+                with suppress(OSError):
+                    scan_thaw_disk_guard.release(hot_root, remaining_reserved)
             db.close()
 
     @staticmethod
@@ -1281,6 +1308,7 @@ class FileWorkflowService:
                         path.criteria,
                         Path(cold_reference),
                         last_played_at=entry.last_played_at,
+                        plex_added_at=entry.plex_added_at,
                     )
                 else:
                     is_active, _ = self._match_inventory_criteria(
@@ -1340,6 +1368,10 @@ class FileWorkflowService:
             elif criterion_type == CriterionType.LAST_PLAYED:
                 matches = CriteriaMatcher._match_last_played(
                     inventory_entry.last_played_at, operator, value
+                )
+            elif criterion_type == CriterionType.PLEX_ADDED:
+                matches = CriteriaMatcher._match_last_played(
+                    inventory_entry.plex_added_at, operator, value
                 )
             elif criterion_type == CriterionType.CTIME:
                 dt = inventory_entry.file_ctime
