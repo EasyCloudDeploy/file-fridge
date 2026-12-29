@@ -27,6 +27,14 @@ PLEX_SETTINGS_FIELDS = (
     "plex_protect_active_sessions",
 )
 
+PLEX_ADMIN_PATHS = (
+    ("GET", "/api/v1/settings/plex"),
+    ("PUT", "/api/v1/settings/plex"),
+    ("DELETE", "/api/v1/settings/plex/token"),
+    ("POST", "/api/v1/settings/plex/test"),
+    ("POST", "/api/v1/settings/plex/sync"),
+)
+
 
 def _clear_plex_env(monkeypatch) -> None:
     for name in (
@@ -55,9 +63,27 @@ def _clear_plex_env(monkeypatch) -> None:
 
 
 @pytest.fixture
-def notifier_client(client: TestClient, db_session: Session):
+def admin_client(client: TestClient, db_session: Session):
     user = User(
-        username="plex_notifier",
+        username="plex_admin",
+        password_hash=hash_password("password123"),
+        roles=["admin"],
+    )
+    db_session.add(user)
+    db_session.commit()
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"username": "plex_admin", "password": "password123"},
+    )
+    token = response.json()["access_token"]
+    client.headers["Authorization"] = f"Bearer {token}"
+    return client
+
+
+@pytest.fixture
+def manager_client(client: TestClient, db_session: Session):
+    user = User(
+        username="plex_manager",
         password_hash=hash_password("password123"),
         roles=["manager"],
     )
@@ -65,7 +91,7 @@ def notifier_client(client: TestClient, db_session: Session):
     db_session.commit()
     response = client.post(
         "/api/v1/auth/login",
-        json={"username": "plex_notifier", "password": "password123"},
+        json={"username": "plex_manager", "password": "password123"},
     )
     token = response.json()["access_token"]
     client.headers["Authorization"] = f"Bearer {token}"
@@ -94,23 +120,36 @@ def test_plex_settings_viewer_forbidden(viewer_client, clear_plex_env):
     assert viewer_client.get("/api/v1/settings/plex").status_code == status.HTTP_403_FORBIDDEN
 
 
-def test_plex_settings_notifier_get(notifier_client, clear_plex_env, monkeypatch):
+@pytest.mark.parametrize("method,path", PLEX_ADMIN_PATHS)
+def test_plex_settings_manager_forbidden(manager_client, clear_plex_env, method, path):
+    if method == "GET":
+        response = manager_client.get(path)
+    elif method == "PUT":
+        response = manager_client.put(path, json={"plex_enabled": True})
+    elif method == "DELETE":
+        response = manager_client.delete(path)
+    else:
+        response = manager_client.post(path)
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+
+
+def test_plex_settings_admin_get(admin_client, clear_plex_env, monkeypatch):
     monkeypatch.setattr(
         "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
         lambda: None,
     )
-    response = notifier_client.get("/api/v1/settings/plex")
+    response = admin_client.get("/api/v1/settings/plex")
     assert response.status_code == status.HTTP_200_OK
     assert "plex_token" not in response.json()
     assert response.headers.get("Cache-Control") == "no-store"
 
 
-def test_plex_token_encryption_and_clear(notifier_client, db_session, clear_plex_env, monkeypatch):
+def test_plex_token_encryption_and_clear(admin_client, db_session, clear_plex_env, monkeypatch):
     monkeypatch.setattr(
         "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
         lambda: None,
     )
-    put = notifier_client.put(
+    put = admin_client.put(
         "/api/v1/settings/plex",
         json={
             "plex_enabled": True,
@@ -126,12 +165,12 @@ def test_plex_token_encryption_and_clear(notifier_client, db_session, clear_plex
     assert metadata.plex_token_encrypted != "secret-plex-token"
     assert metadata.plex_token == "secret-plex-token"
 
-    get_resp = notifier_client.get("/api/v1/settings/plex")
+    get_resp = admin_client.get("/api/v1/settings/plex")
     body = get_resp.json()
     assert body["token_configured"] is True
     assert body["token_source"] == "db"
 
-    delete = notifier_client.delete("/api/v1/settings/plex/token")
+    delete = admin_client.delete("/api/v1/settings/plex/token")
     assert delete.status_code == status.HTTP_200_OK
     metadata = db_session.query(InstanceMetadata).first()
     assert metadata.plex_token_encrypted is None
@@ -152,9 +191,9 @@ def test_plex_token_decrypt_fail_closed(db_session, clear_plex_env):
     assert instance_config_service.get_plex_token(db_session) is None
 
 
-def test_plex_env_override(monkeypatch, notifier_client, db_session):
+def test_plex_env_override(monkeypatch, admin_client, db_session, clear_plex_env):
     monkeypatch.setenv("PLEX_TOKEN", "env-plex-token")
-    monkeypatch.setenv("PLEX_URL", "http://plex.local:32400")
+    monkeypatch.setenv("PLEX_URL", "https://plex.example:32400")
     monkeypatch.setenv("PLEX_ENABLED", "true")
 
     info = instance_config_service.get_plex_settings_info(db_session)
@@ -162,17 +201,17 @@ def test_plex_env_override(monkeypatch, notifier_client, db_session):
     assert info["can_edit_token"] is False
     assert instance_config_service.get_plex_token(db_session) == "env-plex-token"
 
-    delete = notifier_client.delete("/api/v1/settings/plex/token")
+    delete = admin_client.delete("/api/v1/settings/plex/token")
     assert delete.status_code == status.HTTP_400_BAD_REQUEST
 
 
 @patch("app.services.plex_client.PlexClient.test_connection")
-def test_plex_test_endpoint(mock_test, notifier_client, clear_plex_env, monkeypatch):
+def test_plex_test_endpoint(mock_test, admin_client, clear_plex_env, monkeypatch):
     monkeypatch.setattr(
         "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
         lambda: None,
     )
-    notifier_client.put(
+    admin_client.put(
         "/api/v1/settings/plex",
         json={
             "plex_enabled": True,
@@ -182,7 +221,7 @@ def test_plex_test_endpoint(mock_test, notifier_client, clear_plex_env, monkeypa
         },
     )
     mock_test.return_value = {"version": "1.2.3", "machine_identifier": "abc", "platform": "Linux"}
-    response = notifier_client.post("/api/v1/settings/plex/test")
+    response = admin_client.post("/api/v1/settings/plex/test")
     assert response.status_code == status.HTTP_200_OK
     data = response.json()
     assert data["ok"] is True
@@ -191,14 +230,14 @@ def test_plex_test_endpoint(mock_test, notifier_client, clear_plex_env, monkeypa
 
 
 @patch("app.services.plex_sync_service.PlexSyncService.sync_metadata")
-def test_plex_sync_endpoint(mock_sync, notifier_client, clear_plex_env, monkeypatch):
+def test_plex_sync_endpoint(mock_sync, admin_client, clear_plex_env, monkeypatch):
     from app.services.plex_sync_service import PlexSyncResult
 
     monkeypatch.setattr(
         "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
         lambda: None,
     )
-    notifier_client.put(
+    admin_client.put(
         "/api/v1/settings/plex",
         json={
             "plex_enabled": True,
@@ -213,17 +252,17 @@ def test_plex_sync_endpoint(mock_sync, notifier_client, clear_plex_env, monkeypa
         protected_on_deck=1,
         sections_scanned=1,
     )
-    response = notifier_client.post("/api/v1/settings/plex/sync")
+    response = admin_client.post("/api/v1/settings/plex/sync")
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["matched_files_updated"] == 2
 
 
-def test_plex_put_token_only_preserves_url(notifier_client, db_session, clear_plex_env, monkeypatch):
+def test_plex_put_token_only_preserves_url(admin_client, db_session, clear_plex_env, monkeypatch):
     monkeypatch.setattr(
         "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
         lambda: None,
     )
-    notifier_client.put(
+    admin_client.put(
         "/api/v1/settings/plex",
         json={
             "plex_enabled": True,
@@ -231,7 +270,7 @@ def test_plex_put_token_only_preserves_url(notifier_client, db_session, clear_pl
             "plex_sync_interval_minutes": 45,
         },
     )
-    response = notifier_client.put("/api/v1/settings/plex", json={"plex_token": "only-token"})
+    response = admin_client.put("/api/v1/settings/plex", json={"plex_token": "only-token"})
     assert response.status_code == status.HTTP_200_OK
     metadata = db_session.query(InstanceMetadata).first()
     assert metadata.plex_url == "http://127.0.0.1:32400"
@@ -239,12 +278,87 @@ def test_plex_put_token_only_preserves_url(notifier_client, db_session, clear_pl
     assert metadata.plex_token == "only-token"
 
 
-def test_plex_disabled_sync_rejected(notifier_client, clear_plex_env, monkeypatch):
+def test_plex_origin_change_clears_db_token_when_omitted(
+    admin_client, db_session, clear_plex_env, monkeypatch
+):
     monkeypatch.setattr(
         "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
         lambda: None,
     )
-    response = notifier_client.post("/api/v1/settings/plex/sync")
+    admin_client.put(
+        "/api/v1/settings/plex",
+        json={
+            "plex_enabled": True,
+            "plex_url": "http://127.0.0.1:32400",
+            "plex_token": "stored-token",
+        },
+    )
+    response = admin_client.put(
+        "/api/v1/settings/plex",
+        json={"plex_url": "http://192.168.1.50:32400"},
+    )
+    assert response.status_code == status.HTTP_200_OK
+    metadata = db_session.query(InstanceMetadata).first()
+    assert metadata.plex_url == "http://192.168.1.50:32400"
+    assert metadata.plex_token is None
+
+
+def test_plex_origin_change_keeps_new_token_when_supplied(
+    admin_client, db_session, clear_plex_env, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
+        lambda: None,
+    )
+    admin_client.put(
+        "/api/v1/settings/plex",
+        json={
+            "plex_enabled": True,
+            "plex_url": "http://127.0.0.1:32400",
+            "plex_token": "old-token",
+        },
+    )
+    response = admin_client.put(
+        "/api/v1/settings/plex",
+        json={
+            "plex_url": "http://192.168.1.51:32400",
+            "plex_token": "new-token",
+        },
+    )
+    assert response.status_code == status.HTTP_200_OK
+    metadata = db_session.query(InstanceMetadata).first()
+    assert metadata.plex_token == "new-token"
+
+
+def test_plex_origin_change_rejected_with_env_token(
+    admin_client, db_session, clear_plex_env, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
+        lambda: None,
+    )
+    monkeypatch.setenv("PLEX_TOKEN", "env-only-token")
+    metadata = db_session.query(InstanceMetadata).first()
+    if metadata is None:
+        metadata = InstanceMetadata(instance_uuid="uuid-env-token")
+        db_session.add(metadata)
+    metadata.plex_enabled = True
+    metadata.plex_url = "http://127.0.0.1:32400"
+    db_session.commit()
+
+    response = admin_client.put(
+        "/api/v1/settings/plex",
+        json={"plex_url": "http://192.168.1.52:32400"},
+    )
+    assert response.status_code == status.HTTP_409_CONFLICT
+
+
+def test_plex_disabled_sync_rejected(admin_client, clear_plex_env, monkeypatch):
+    monkeypatch.setattr(
+        "app.routers.api.settings.scheduler_service.refresh_plex_sync_job",
+        lambda: None,
+    )
+    response = admin_client.post("/api/v1/settings/plex/sync")
     assert response.status_code == status.HTTP_400_BAD_REQUEST
 
 

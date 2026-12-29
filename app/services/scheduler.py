@@ -219,6 +219,7 @@ class SchedulerService:
                 minutes=minutes,
                 id=job_id,
                 replace_existing=True,
+                max_instances=1,
             )
         except Exception:
             logger.exception("Error refreshing Plex sync job")

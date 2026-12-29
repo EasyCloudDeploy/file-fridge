@@ -17,6 +17,7 @@ from app.schemas import (
 )
 from app.security import PermissionChecker
 from app.services.instance_config_service import instance_config_service
+from app.services.plex_instance_config import PlexSettingsOriginChangeError
 from app.services.plex_sync_service import plex_sync_service
 from app.services.scheduler import scheduler_service
 
@@ -158,7 +159,7 @@ _NO_STORE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 @router.get("/plex")
 def get_plex_settings(
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[dict, Depends(PermissionChecker("notifiers"))],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
 ):
     return JSONResponse(
         content=instance_config_service.get_plex_settings_info(db),
@@ -170,7 +171,7 @@ def get_plex_settings(
 def update_plex_settings(
     body: PlexSettingsUpdate,
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[dict, Depends(PermissionChecker("notifiers"))],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
 ):
     updates = body.model_dump(exclude_unset=True)
     try:
@@ -192,6 +193,8 @@ def update_plex_settings(
         updates["plex_token"] = None
     try:
         instance_config_service.set_plex_settings(db, updates)
+    except PlexSettingsOriginChangeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -202,7 +205,7 @@ def update_plex_settings(
 @router.delete("/plex/token")
 def clear_plex_token(
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[dict, Depends(PermissionChecker("notifiers"))],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
 ):
     if instance_config_service.is_plex_token_env_configured():
         raise HTTPException(
@@ -217,7 +220,7 @@ def clear_plex_token(
 @router.post("/plex/test")
 def test_plex_connection(
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[dict, Depends(PermissionChecker("notifiers"))],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
 ) -> PlexTestConnectionResponse:
     return PlexTestConnectionResponse(**plex_sync_service.test_connection(db))
 
@@ -225,7 +228,7 @@ def test_plex_connection(
 @router.post("/plex/sync")
 def sync_plex_now(
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[dict, Depends(PermissionChecker("notifiers"))],
+    current_user: Annotated[dict, Depends(PermissionChecker("admin"))],
 ) -> PlexSyncNowResponse:
     if not plex_sync_service.is_configured(db):
         raise HTTPException(
@@ -233,6 +236,11 @@ def sync_plex_now(
             detail="Plex integration is disabled or not fully configured",
         )
     result = plex_sync_service.sync_metadata(db)
+    if result.skipped:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Plex sync is already in progress",
+        )
     return PlexSyncNowResponse(
         matched_files_updated=result.matched_files_updated,
         protected_keep_hot=result.protected_keep_hot,

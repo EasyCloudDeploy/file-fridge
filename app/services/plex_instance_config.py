@@ -14,19 +14,53 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 
+class PlexSettingsOriginChangeError(ValueError):
+    """Plex URL origin change would redirect credentials to a new host."""
+
+
 class PlexInstanceConfigMixin:
+    @staticmethod
+    def _host_ip_address(host: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+        if not host:
+            return None
+        normalized = host.strip("[]").split("%", 1)[0]
+        try:
+            return ipaddress.ip_address(normalized)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _ip_blocked_for_ssrf(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        return bool(
+            addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr.is_reserved
+        )
+
     @staticmethod
     def _is_loopback_or_private_host(host: str | None) -> bool:
         if not host:
             return False
-        normalized = host.strip("[]").split("%", 1)[0]
-        if normalized.casefold() == "localhost":
+        if host.casefold() == "localhost":
             return True
-        try:
-            addr = ipaddress.ip_address(normalized)
-        except ValueError:
+        addr = PlexInstanceConfigMixin._host_ip_address(host)
+        if addr is None:
+            return False
+        if PlexInstanceConfigMixin._ip_blocked_for_ssrf(addr):
             return False
         return addr.is_loopback or addr.is_private
+
+    @staticmethod
+    def _plex_url_origin(url: str | None) -> tuple[str, str, int] | None:
+        if not url:
+            return None
+        parsed = urlparse(url)
+        if not parsed.scheme or not parsed.hostname:
+            return None
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname.lower()
+        port = parsed.port
+        if port is None:
+            port = 443 if scheme == "https" else 80
+        return (scheme, host, port)
 
     @staticmethod
     def _validate_plex_url(url: str | None) -> str | None:
@@ -42,7 +76,18 @@ class PlexInstanceConfigMixin:
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             msg = "Plex URL must be an http or https URL with a host"
             raise ValueError(msg)
-        if parsed.scheme == "http" and not PlexInstanceConfigMixin._is_loopback_or_private_host(
+        if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.params:
+            msg = "Plex URL must not include userinfo, query, fragment, or params"
+            raise ValueError(msg)
+        addr = PlexInstanceConfigMixin._host_ip_address(parsed.hostname)
+        if addr is not None:
+            if PlexInstanceConfigMixin._ip_blocked_for_ssrf(addr):
+                msg = "Plex URL host IP is not allowed"
+                raise ValueError(msg)
+            if parsed.scheme == "http" and not (addr.is_loopback or addr.is_private):
+                msg = "HTTP Plex URLs are only allowed for localhost or private networks; use https"
+                raise ValueError(msg)
+        elif parsed.scheme == "http" and not PlexInstanceConfigMixin._is_loopback_or_private_host(
             parsed.hostname
         ):
             msg = "HTTP Plex URLs are only allowed for localhost or private networks; use https"
@@ -306,7 +351,16 @@ class PlexInstanceConfigMixin:
         if "plex_enabled" in updates and not self.is_plex_enabled_env_configured():
             metadata.plex_enabled = updates["plex_enabled"]
         if "plex_url" in updates and not self.is_plex_url_env_configured():
-            metadata.plex_url = self._validate_plex_url(updates["plex_url"])
+            new_url = self._validate_plex_url(updates["plex_url"])
+            old_origin = self._plex_url_origin(metadata.plex_url)
+            new_origin = self._plex_url_origin(new_url)
+            if old_origin is not None and new_origin is not None and old_origin != new_origin:
+                if self.is_plex_token_env_configured():
+                    msg = "Cannot change Plex URL origin while PLEX_TOKEN is configured via environment"
+                    raise PlexSettingsOriginChangeError(msg)
+                if "plex_token" not in updates and metadata.plex_token_encrypted:
+                    metadata.plex_token = None
+            metadata.plex_url = new_url
         if "plex_token" in updates and not self.is_plex_token_env_configured():
             token = updates["plex_token"]
             metadata.plex_token = token if token else None

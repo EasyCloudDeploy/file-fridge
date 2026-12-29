@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -31,12 +32,19 @@ class PlexClient:
     def _get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
         url = f"{self._base_url}{path}"
         try:
-            with httpx.Client(timeout=self._timeout) as client, client.stream(
-                "GET",
-                url,
-                headers=self._headers,
-                params=params,
-            ) as response:
+            with (
+                httpx.Client(
+                    timeout=self._timeout,
+                    follow_redirects=False,
+                    verify=True,
+                ) as client,
+                client.stream(
+                    "GET",
+                    url,
+                    headers=self._headers,
+                    params=params,
+                ) as response,
+            ):
                 response.raise_for_status()
                 chunks: list[bytes] = []
                 total = 0
@@ -61,8 +69,8 @@ class PlexClient:
             raise PlexClientError("Invalid Plex response") from exc
 
     def test_connection(self) -> dict[str, str | None]:
-        """Return non-sensitive server identity."""
-        data = self._get("/identity")
+        """Validate token via an authenticated library request."""
+        data = self._get("/library/sections")
         if isinstance(data, dict):
             media_container = data.get("MediaContainer") or data
             if isinstance(media_container, dict):
@@ -82,11 +90,13 @@ class PlexClient:
         return [d for d in directories if isinstance(d, dict)]
 
     def section_all(self, section_id: str | int) -> list[dict[str, Any]]:
-        data = self._get(f"/library/sections/{section_id}/all")
+        safe_id = quote(str(section_id), safe="")
+        data = self._get(f"/library/sections/{safe_id}/all")
         return self._metadata_list(data)
 
     def section_all_leaves(self, rating_key: str | int) -> list[dict[str, Any]]:
-        data = self._get(f"/library/metadata/{rating_key}/allLeaves")
+        safe_key = quote(str(rating_key), safe="")
+        data = self._get(f"/library/metadata/{safe_key}/allLeaves")
         return self._metadata_list(data)
 
     @staticmethod

@@ -142,3 +142,107 @@ def test_plex_sync_library_failure_preserves_protection_flags(db_session: Sessio
     assert result.errors
     assert row.plex_on_deck is True
     assert row.plex_keep_hot is True
+
+
+def _plex_sync_fixture(db_session: Session, *, keep_hot: bool = False, on_deck: bool = False):
+    path = MonitoredPath(
+        name="media",
+        source_path="/hot/media",
+        check_interval_seconds=3600,
+        operation_type="symlink",
+        enabled=True,
+    )
+    db_session.add(path)
+    db_session.flush()
+    row = FileInventory(
+        path_id=path.id,
+        file_path="/hot/media/movie.mkv",
+        storage_type=StorageType.HOT,
+        file_size=1000,
+        file_mtime=datetime.now(tz=UTC),
+        plex_keep_hot=keep_hot,
+        plex_on_deck=on_deck,
+    )
+    db_session.add(row)
+    metadata = InstanceMetadata(instance_uuid="uuid-consecutive")
+    metadata.plex_enabled = True
+    metadata.plex_url = "http://127.0.0.1:32400"
+    metadata.plex_token = "tok"
+    metadata.plex_keep_hot_collections = "favorites"
+    metadata.plex_protect_on_deck = True
+    db_session.add(metadata)
+    db_session.commit()
+    return row
+
+
+def _collection_movie_item():
+    return {
+        "Collection": [{"tag": "Favorites"}],
+        "Media": [{"Part": [{"file": "/hot/media/movie.mkv"}]}],
+    }
+
+
+def test_plex_sync_consecutive_runs_preserve_keep_hot_and_on_deck(db_session: Session):
+    row = _plex_sync_fixture(db_session, keep_hot=True, on_deck=True)
+
+    mock_client = MagicMock()
+    mock_client.library_sections.return_value = [{"key": "1", "type": "movie"}]
+    mock_client.section_all.return_value = [_collection_movie_item()]
+    mock_client.on_deck.return_value = [_collection_movie_item()]
+
+    service = PlexSyncService()
+    with patch.object(service, "build_client", return_value=mock_client):
+        service.sync_metadata(db_session)
+        db_session.refresh(row)
+        assert row.plex_keep_hot is True
+        assert row.plex_on_deck is True
+        service.sync_metadata(db_session)
+        db_session.refresh(row)
+        assert row.plex_keep_hot is True
+        assert row.plex_on_deck is True
+
+
+def test_plex_sync_partial_fetch_preserves_keep_hot(db_session: Session):
+    row = _plex_sync_fixture(db_session, keep_hot=True)
+    untouched = FileInventory(
+        path_id=row.path_id,
+        file_path="/hot/media/other.mkv",
+        storage_type=StorageType.HOT,
+        file_size=500,
+        file_mtime=datetime.now(tz=UTC),
+        plex_keep_hot=True,
+    )
+    db_session.add(untouched)
+    db_session.commit()
+
+    mock_client = MagicMock()
+    mock_client.library_sections.return_value = [
+        {"key": "1", "type": "movie"},
+        {"key": "2", "type": "show"},
+    ]
+
+    def section_all(section_id):
+        if str(section_id) == "2":
+            raise PlexClientError("show tree unavailable")
+        return []
+
+    mock_client.section_all.side_effect = section_all
+    mock_client.on_deck.return_value = []
+
+    service = PlexSyncService()
+    with patch.object(service, "build_client", return_value=mock_client):
+        result = service.sync_metadata(db_session)
+
+    db_session.refresh(untouched)
+    assert result.errors
+    assert untouched.plex_keep_hot is True
+
+
+def test_plex_sync_skipped_when_already_running(db_session: Session):
+    service = PlexSyncService()
+    assert service._sync_lock.acquire(blocking=False)
+    try:
+        result = service.sync_metadata(db_session)
+        assert result.skipped is True
+    finally:
+        service._sync_lock.release()

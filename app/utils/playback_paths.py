@@ -116,7 +116,7 @@ def episode_filename_matches_identity(
             return True
     if variants and name in variants:
         return True
-    return re.search(rf"(?i)s{season:02d}e{episode:02d}", name) is not None
+    return re.search(rf"(?i)s{season:02d}e{episode:02d}(?!\d)", name) is not None
 
 
 def episode_filename_variants(season: int, episode: int, extension: str) -> set[str]:
