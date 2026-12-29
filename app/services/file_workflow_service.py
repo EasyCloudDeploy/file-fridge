@@ -779,7 +779,6 @@ class FileWorkflowService:
         """Thaw cold files with hot-disk guards and batch abort on ENOSPC."""
         logger.info("Processing %s files to thaw (after freeze phase)", len(files_to_thaw))
         batch_state = ThawBatchState()
-        scan_thaw_disk_guard.reset()
         moved = 0
         errors: list[str] = []
         abort_summary: str | None = None
@@ -874,6 +873,7 @@ class FileWorkflowService:
         operation_id = None
         path_id = path.id
         reserved_bytes = 0
+        remaining_reserved = 0
         hot_root = Path(path.source_path)
         try:
             hot_path = Path(str(symlink_path))
@@ -899,7 +899,11 @@ class FileWorkflowService:
 
             if use_scan_disk_guard:
                 try:
-                    reserved_bytes = scan_thaw_disk_guard.try_reserve(hot_root, file_size)
+                    reserve_bytes = file_size
+                    if inventory_entry and inventory_entry.is_encrypted:
+                        reserve_bytes = file_size * 2
+                    reserved_bytes = scan_thaw_disk_guard.try_reserve(hot_root, reserve_bytes)
+                    remaining_reserved = reserved_bytes
                 except InsufficientHotDiskSpaceError as disk_err:
                     if thaw_batch_state:
                         thaw_batch_state.abort(str(disk_err))
@@ -919,8 +923,18 @@ class FileWorkflowService:
                 destination_path=str(hot_path),
             )
 
+            last_progress = 0
+
             def progress_callback(bytes_transferred: int):
+                nonlocal last_progress, remaining_reserved
                 scan_progress_manager.update_file_progress(path_id, operation_id, bytes_transferred)
+                if use_scan_disk_guard and remaining_reserved > 0:
+                    delta = max(0, bytes_transferred - last_progress)
+                    last_progress = bytes_transferred
+                    if delta:
+                        acknowledged = min(delta, remaining_reserved)
+                        scan_thaw_disk_guard.acknowledge_write(hot_root, acknowledged)
+                        remaining_reserved -= acknowledged
 
             file_record = (
                 db.query(FileRecord)
@@ -1132,8 +1146,8 @@ class FileWorkflowService:
                 )
             return result
         finally:
-            if use_scan_disk_guard and reserved_bytes:
-                scan_thaw_disk_guard.release(hot_root, reserved_bytes)
+            if use_scan_disk_guard and remaining_reserved:
+                scan_thaw_disk_guard.release(hot_root, remaining_reserved)
             db.close()
 
     @staticmethod
@@ -1930,10 +1944,18 @@ class FileWorkflowService:
                     touched_entries.append(entry)
 
                     updated = False
+
+                    def _normalize_ts(value: datetime | None) -> datetime | None:
+                        if value is None:
+                            return None
+                        if value.tzinfo is None:
+                            return value.replace(tzinfo=UTC)
+                        return value
+
                     timestamps_changed = (
-                        entry.file_mtime != info["mtime"]
-                        or entry.file_atime != info["atime"]
-                        or entry.file_ctime != info["ctime"]
+                        _normalize_ts(entry.file_mtime) != info["mtime"]
+                        or _normalize_ts(entry.file_atime) != info["atime"]
+                        or _normalize_ts(entry.file_ctime) != info["ctime"]
                     )
                     if (
                         entry.file_size != info["size"]

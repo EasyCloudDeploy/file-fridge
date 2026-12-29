@@ -28,8 +28,10 @@ def _criterion(criterion_type: CriterionType, operator: Operator, value: str) ->
 
 def test_last_played_null_does_not_match_lt(tmp_path):
     criterion = _criterion(CriterionType.LAST_PLAYED, Operator.LT, "86400")
+    media = tmp_path / "movie.mkv"
+    media.write_bytes(b"x")
     matches, ids = CriteriaMatcher.match_file(
-        tmp_path / "movie.mkv",
+        media,
         [criterion],
         last_played_at=None,
     )
@@ -69,8 +71,26 @@ def test_thaw_guard_serial_reservations(tmp_path, monkeypatch):
     assert second > 0
     with pytest.raises(InsufficientHotDiskSpaceError):
         guard.try_reserve(hot_root, 500_000)
-    guard.release(hot_root, first)
-    guard.release(hot_root, second)
+    guard.acknowledge_write(hot_root, first)
+    guard.acknowledge_write(hot_root, second)
+
+
+def test_thaw_guard_acknowledge_allows_further_reservations(tmp_path, monkeypatch):
+    hot_root = tmp_path / "hot"
+    hot_root.mkdir()
+    guard = ThawHotDiskGuard()
+    monkeypatch.setattr(
+        "app.utils.thaw_disk_reserve.shutil.disk_usage",
+        lambda _p: (10_000_000, 0, 5_000_000),
+    )
+    monkeypatch.setattr(
+        "app.utils.thaw_disk_reserve.settings.hot_thaw_disk_safety_reserve_bytes",
+        1_000_000,
+    )
+
+    reserved = guard.try_reserve(hot_root, 2_000_000)
+    guard.acknowledge_write(hot_root, reserved)
+    guard.try_reserve(hot_root, 2_000_000)
 
 
 class _ImmediateExecutor:
